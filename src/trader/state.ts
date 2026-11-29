@@ -39,6 +39,16 @@ export type TradeRecord = {
   exitPrice?: number;
   exitTime?: number;
   exitReason?: string;
+  /** The strategy that produced the signal. */
+  strategy?: string;
+  /** "limit" when the entry waits for the price to come back. */
+  orderType?: "market" | "limit";
+  /** When an unfilled limit entry is cancelled (epoch ms). */
+  expiresAt?: number;
+  /** Cancel an unfilled limit entry if the price reaches this level first. */
+  cancelAbove?: number;
+  /** Move the stop to the entry once the price reaches this level. */
+  breakevenAt?: number;
   /** Gross profit or loss in ₹, before charges. */
   pnl?: number;
   note?: string;

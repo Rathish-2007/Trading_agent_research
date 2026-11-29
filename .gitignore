@@ -8,3 +8,6 @@ dist-bin/
 # Kite trader secrets and state
 trader.env
 .tradingagents/
+
+# Private strategy ports (third-party TradingView scripts) - never publish
+src/trader/strategies/

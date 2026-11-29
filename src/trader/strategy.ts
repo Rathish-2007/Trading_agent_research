@@ -68,9 +68,18 @@ export type Snapshot = {
 
 export type EntrySignal = {
   action: "buy";
+  /** The price to buy at: the last close for market entries, the limit price for limit entries. */
   entry: number;
   stop: number;
   target: number;
+  /** "limit": wait for the price to come back to `entry`. Default "market": buy now. */
+  order?: "market" | "limit";
+  /** Move the stop to the entry price once the price reaches this level. */
+  breakevenAt?: number;
+  /** Cancel an unfilled limit entry once the price reaches this level (the move happened without us). */
+  cancelAbove?: number;
+  /** Cancel an unfilled limit entry after this many minutes. */
+  expiresAfterMin?: number;
   /** 0–100: how strongly the conditions line up, used to rank candidates. */
   score: number;
   reasons: string[];
@@ -188,6 +197,8 @@ export function evaluateEntry(
 
 export type OpenTrade = {
   entry: number;
+  /** Move the stop to the entry once the price reaches this level (strategies that use a fixed break-even). */
+  breakevenAt?: number;
   stop: number;
   initialStop: number;
   target: number;

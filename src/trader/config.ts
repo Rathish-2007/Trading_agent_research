@@ -17,6 +17,10 @@ import type { Exchange, Product } from "./types.js";
 export type TraderConfig = {
   /** paper: simulated orders on real prices. live: real orders on your Zerodha account. */
   mode: "paper" | "live";
+  /** Which strategy trades: "trend-candles" (built in) or a private one installed in src/trader/strategies/. */
+  strategyName: string;
+  /** Where prices and candles come from: "kite" (paid Kite Connect plan) or "yahoo" (free, unofficial). */
+  data: "kite" | "yahoo";
   /** The most money the bot may have in trades at once (₹). It never uses more, even if the account has more. */
   capital: number;
   exchange: Exchange;
@@ -92,6 +96,8 @@ export type TraderConfig = {
 
 export const DEFAULTS: TraderConfig = {
   mode: "paper",
+  strategyName: "trend-candles",
+  data: "kite",
   capital: 20_000,
   exchange: "NSE",
   product: "MIS",
@@ -198,6 +204,7 @@ export function validate(c: TraderConfig): string[] {
       problems.push(`${name} must be a number above 0`);
   };
   if (c.mode !== "paper" && c.mode !== "live") problems.push(`mode must be "paper" or "live"`);
+  if (c.data !== "kite" && c.data !== "yahoo") problems.push(`data must be "kite" or "yahoo"`);
   if (c.exchange !== "NSE" && c.exchange !== "BSE") problems.push(`exchange must be "NSE" or "BSE"`);
   if (c.product !== "MIS" && c.product !== "CNC")
     problems.push(`product must be "MIS" (intraday) or "CNC" (delivery)`);

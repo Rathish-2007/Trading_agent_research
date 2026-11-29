@@ -104,6 +104,29 @@ trade is in profit.
 
 Every value is a setting under `strategy` in the settings file. Change them, backtest, compare.
 
+## Choosing a strategy
+
+`"strategyName"` in the settings picks which strategy trades; `node dist/trader/main.js strategies` lists
+those installed. Built in is `trend-candles` (above). Strategies can buy at market or place a **limit
+order** that waits for the price to come back (cancelled when it expires or the move happens without
+it), and can move the stop to break-even at a set level. The risk rules below apply to every strategy.
+
+**Private strategies.** Ports of TradingView scripts written by other people go in
+`src/trader/strategies/` (for example `sweep-cisd.ts`). That folder is git-ignored so a script you may
+use but not redistribute is never pushed to a public repository; `npm run build` compiles it when it is
+there, and the bot loads it by name.
+
+```bash
+node dist/trader/main.js backtest --compare            # every installed strategy, side by side
+node dist/trader/main.js backtest --strategy sweep-cisd --trades
+```
+
+## Free prices: Yahoo Finance
+
+Set `"data": "yahoo"` to paper trade and backtest without the paid Kite Connect plan (no Kite keys
+needed in paper mode). Yahoo lists NSE quotes as real-time but its data is unofficial and "not for
+trading"; intraday history goes back about 60 days. For live money, Kite's own data is the safer choice.
+
 ## Risk rules (always enforced)
 
 | Setting | Default | Meaning |

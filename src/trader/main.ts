@@ -27,35 +27,44 @@ import { PaperBroker } from "./paper.js";
 import { writeReport } from "./report.js";
 import { TradingAgentsResearch } from "./research.js";
 import { StateStore } from "./state.js";
-import { evaluateEntry } from "./strategy.js";
 import { ConsoleNotifier, TelegramBot } from "./telegram.js";
-import { type Candle, INTERVAL_MS } from "./types.js";
+import { availableStrategies, loadStrategy } from "./strategies.js";
+import { type Broker, type Candle, INTERVAL_MS, type MarketData } from "./types.js";
+import { YahooData } from "./yahoo.js";
 
 function flag(args: string[], name: string): string | undefined {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
 }
 
-function build(config: TraderConfig) {
-  if (!config.kite.apiKey)
-    throw new Error(
-      "Set KITE_API_KEY (and KITE_API_SECRET) — the trader needs Kite for prices even in paper mode.",
-    );
+async function build(config: TraderConfig) {
   const store = new StateStore(config.dataDir);
-  const kiteOptions: ConstructorParameters<typeof KiteClient>[0] = { apiKey: config.kite.apiKey };
-  if (config.kite.apiSecret) kiteOptions.apiSecret = config.kite.apiSecret;
-  const token = config.kite.accessToken || store.loadToken(istDate(Date.now()));
-  if (token) kiteOptions.accessToken = token;
-  const kite = new KiteClient(kiteOptions);
-  const broker =
+  let kite: KiteClient | undefined;
+  if (config.kite.apiKey) {
+    const kiteOptions: ConstructorParameters<typeof KiteClient>[0] = { apiKey: config.kite.apiKey };
+    if (config.kite.apiSecret) kiteOptions.apiSecret = config.kite.apiSecret;
+    const token = config.kite.accessToken || store.loadToken(istDate(Date.now()));
+    if (token) kiteOptions.accessToken = token;
+    kite = new KiteClient(kiteOptions);
+  }
+  if (!kite && (config.mode === "live" || config.data === "kite")) {
+    throw new Error(
+      config.mode === "live"
+        ? "Live trading needs KITE_API_KEY and KITE_API_SECRET."
+        : 'Set KITE_API_KEY (and KITE_API_SECRET) for Kite prices, or set "data": "yahoo" in the settings for free prices.',
+    );
+  }
+  const data: MarketData = config.data === "yahoo" ? new YahooData() : (kite as KiteClient);
+  const broker: Broker =
     config.mode === "live"
-      ? kite
+      ? (kite as KiteClient)
       : new PaperBroker({
-          data: kite,
+          data,
           startingCash: config.paper.startingCash,
           slippage: config.paper.slippagePct / 100,
           file: store.paperBookFile(),
         });
+  const strategy = await loadStrategy(config.strategyName, config.strategy);
   const telegram = config.telegram.botToken
     ? new TelegramBot(config.telegram.botToken, config.telegram.chatId)
     : undefined;
@@ -65,12 +74,13 @@ function build(config: TraderConfig) {
     broker,
     store,
     notifier,
-    kite,
+    strategy,
     reporter: (day, cfg, commentary) => writeReport(store, day, cfg, commentary),
   };
+  if (kite) deps.kite = kite;
   if (config.ai.enabled)
     deps.research = new TradingAgentsResearch(config.ai.command, config.ai.timeoutSec * 1000);
-  return { store, kite, broker, telegram, engine: new TraderEngine(deps) };
+  return { store, kite, data, broker, strategy, telegram, engine: new TraderEngine(deps) };
 }
 
 async function init(path: string): Promise<void> {
@@ -98,7 +108,8 @@ async function init(path: string): Promise<void> {
 }
 
 async function login(config: TraderConfig): Promise<void> {
-  const { kite, store } = build(config);
+  const { kite, store } = await build(config);
+  if (!kite) throw new Error("Set KITE_API_KEY and KITE_API_SECRET to log in to Kite.");
   console.log(`Open this link, log in, and paste the URL Kite redirects you to:\n\n  ${kite.loginUrl()}\n`);
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   const answer = await rl.question("Redirect URL (or request_token): ");
@@ -116,7 +127,7 @@ async function run(config: TraderConfig, args: string[]): Promise<void> {
       'Settings say mode "live". Start with `run --live` to confirm real orders on your Zerodha account.',
     );
   }
-  const { engine, telegram } = build(config);
+  const { engine, telegram } = await build(config);
   console.log(
     `${config.mode === "live" ? "LIVE: REAL ORDERS" : "PAPER: simulated orders"} · capital ₹${config.capital} · ${engine.watchlist().length} symbols · ` +
       `${config.approval.required ? "approval on Telegram" : "auto-execute"} · data in ${config.dataDir}`,
@@ -168,17 +179,18 @@ async function run(config: TraderConfig, args: string[]): Promise<void> {
 }
 
 async function scan(config: TraderConfig): Promise<void> {
-  const { broker, engine } = build(config);
+  const { data, engine, strategy } = await build(config);
   const now = Date.now();
   const from = istInstant(addDays(istDate(now), -7), "09:15");
+  console.log(`Strategy: ${strategy.name} — ${strategy.description}`);
   for (const symbol of engine.watchlist()) {
-    const candles = (
-      await broker.candles(symbol, config.exchange, config.strategy.interval, from, now)
-    ).filter((c) => c.time + INTERVAL_MS[config.strategy.interval] <= now);
-    const verdict = evaluateEntry(candles, config.strategy);
+    const candles = (await data.candles(symbol, config.exchange, strategy.interval, from, now)).filter(
+      (c) => c.time + INTERVAL_MS[strategy.interval] <= now,
+    );
+    const verdict = strategy.entry(candles);
     console.log(
       verdict.action === "buy"
-        ? `${symbol.padEnd(12)} BUY  score ${verdict.score} entry ₹${verdict.entry} stop ₹${verdict.stop} target ₹${verdict.target} — ${verdict.reasons.join(", ")}`
+        ? `${symbol.padEnd(12)} BUY  score ${verdict.score} ${verdict.order === "limit" ? "limit" : "entry"} ₹${verdict.entry} stop ₹${verdict.stop} target ₹${verdict.target} — ${verdict.reasons.join(", ")}`
         : `${symbol.padEnd(12)} —    ${verdict.reasons.join("; ")}`,
     );
   }
@@ -186,27 +198,63 @@ async function scan(config: TraderConfig): Promise<void> {
 
 async function runBacktest(config: TraderConfig, args: string[]): Promise<void> {
   const to = flag(args, "--to") ?? istDate(Date.now());
-  const from = flag(args, "--from") ?? addDays(to, -30);
+  const from = flag(args, "--from") ?? addDays(to, config.data === "yahoo" ? -50 : -30);
   const symbols =
     flag(args, "--symbols")
       ?.split(",")
       .map((s) => s.trim().toUpperCase()) ?? config.watchlist;
-  const { broker } = build(config);
-  const data = new Map<string, Candle[]>();
-  for (const symbol of symbols) {
-    process.stderr.write(`fetching ${symbol}…\n`);
-    data.set(
-      symbol,
-      await broker.candles(
-        symbol,
-        config.exchange,
-        config.strategy.interval,
-        istInstant(addDays(from, -7)),
-        istInstant(to, "23:59"),
-      ),
-    );
+  const { data } = await build(config);
+  const names = args.includes("--compare")
+    ? [...(await availableStrategies()).keys()]
+    : [config.strategyName];
+  const strategies = await Promise.all(names.map((n) => loadStrategy(n, config.strategy)));
+  const results: string[] = [];
+  const table: string[] = [];
+  for (const interval of [...new Set(strategies.map((s) => s.interval))]) {
+    const candles = new Map<string, Candle[]>();
+    for (const symbol of symbols) {
+      process.stderr.write(`fetching ${symbol} (${interval})…\n`);
+      try {
+        candles.set(
+          symbol,
+          await data.candles(
+            symbol,
+            config.exchange,
+            interval,
+            istInstant(addDays(from, -7)),
+            istInstant(to, "23:59"),
+          ),
+        );
+      } catch (error) {
+        process.stderr.write(`  skipped: ${(error as Error).message}\n`);
+      }
+    }
+    for (const strategy of strategies.filter((s) => s.interval === interval)) {
+      const result = backtest(config, candles, from, strategy);
+      const s = result.stats;
+      table.push(
+        `${strategy.name.padEnd(16)} ${String(s.trades).padStart(6)} ${`${s.winRate}%`.padStart(8)} ${String(s.profitFactor).padStart(7)} ${`₹${s.net}`.padStart(11)} ${`${s.returnPct}%`.padStart(8)} ${`₹${s.maxDrawdown}`.padStart(10)}`,
+      );
+      results.push(`== ${strategy.name}: ${strategy.description}\n${formatBacktest(result, from, to)}`);
+      if (args.includes("--trades")) {
+        for (const t of result.trades) {
+          results.push(
+            `  ${new Date(t.entryTime ?? 0).toISOString().slice(0, 16)} ${t.symbol.padEnd(11)} ${t.quantity} @ ${t.entryPrice} → ${t.exitPrice} ${t.exitReason} ₹${t.pnl}`,
+          );
+        }
+      }
+    }
   }
-  console.log(formatBacktest(backtest(config, data, from), from, to));
+  console.log(
+    [
+      `Capital ₹${config.capital} · ${symbols.length} symbols · ${from} → ${to} · data: ${config.data}`,
+      "",
+      "strategy         trades  win rate  prof.f.    net P&L   return   max DD",
+      ...table,
+      "",
+      ...results,
+    ].join("\n"),
+  );
 }
 
 async function main(): Promise<void> {
@@ -223,24 +271,36 @@ async function main(): Promise<void> {
         "  run         trade the day (add --live for real orders when mode is live)",
         "  scan        show signals now, without trading",
         "  status      print today's status",
-        "  backtest    --from YYYY-MM-DD --to YYYY-MM-DD [--symbols A,B]",
+        "  backtest    [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--symbols A,B] [--compare] [--trades]",
+        "  strategies  list the strategies installed here",
         "  report      [--date YYYY-MM-DD] rebuild a day's report",
-        "Options: --config <file>",
+        "Options: --config <file> · --strategy <name> · --data kite|yahoo",
       ].join("\n"),
     );
     return;
   }
   const config = loadConfig(path);
+  const strategyFlag = flag(args, "--strategy");
+  if (strategyFlag) config.strategyName = strategyFlag;
+  const dataFlag = flag(args, "--data");
+  if (dataFlag === "kite" || dataFlag === "yahoo") config.data = dataFlag;
+  if (command === "strategies") {
+    for (const [name, factory] of await availableStrategies()) {
+      const s = factory(config.strategy);
+      console.log(`${name.padEnd(16)} ${s.interval.padEnd(9)} ${s.description}`);
+    }
+    return;
+  }
   if (command === "login") return login(config);
   if (command === "run") return run(config, args);
   if (command === "scan") return scan(config);
   if (command === "backtest") return runBacktest(config, args);
   if (command === "status") {
-    console.log(await build(config).engine.status());
+    console.log(await (await build(config)).engine.status());
     return;
   }
   if (command === "report") {
-    const { store } = build(config);
+    const { store } = await build(config);
     const date = flag(args, "--date") ?? istDate(Date.now());
     if (!store.hasDay(date)) throw new Error(`no trading day recorded for ${date}`);
     const report = await writeReport(store, store.loadDay(date, config.mode, config.capital), config, "");

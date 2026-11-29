@@ -3,7 +3,9 @@
  * Replays the strategy over past candles with the same entry rules, exits, position sizing and daily
  * limits the live engine uses, to see how a set of settings would have done before risking money.
  *
- * Fills are modelled conservatively: entries at the open of the candle after the signal, plus slippage;
+ * Fills are modelled conservatively: market entries at the open of the candle after the signal, plus
+ * slippage; limit entries when a later candle trades down to the limit (at the limit, or the open if it
+ * gaps below), cancelled when they expire or the price first reaches the strategy's cancel level;
  * when one candle touches both the stop and the target, the stop is assumed to come first; a gap through
  * the stop fills at the open. Results are an estimate, not a promise: real fills, news and liquidity differ.
  */
@@ -13,7 +15,8 @@ import type { TraderConfig } from "./config.js";
 import { chargesOf } from "./report.js";
 import { positionSize } from "./risk.js";
 import { round2, type TradeRecord } from "./state.js";
-import { evaluateEntry, evaluateExit } from "./strategy.js";
+import { type Strategy, trendCandles } from "./strategies.js";
+import type { EntrySignal } from "./strategy.js";
 import { type Candle, INTERVAL_MS } from "./types.js";
 
 export type BacktestResult = {
@@ -42,8 +45,9 @@ export function backtest(
   config: TraderConfig,
   candlesBySymbol: ReadonlyMap<string, readonly Candle[]>,
   from?: string,
+  strategy: Strategy = trendCandles(config.strategy),
 ): BacktestResult {
-  const interval = INTERVAL_MS[config.strategy.interval];
+  const interval = INTERVAL_MS[strategy.interval];
   const slip = config.paper.slippagePct / 100;
   const capital = config.capital;
   const s = config.session;
@@ -58,10 +62,7 @@ export function backtest(
   for (const date of sortedDates) {
     const dayTrades: TradeRecord[] = [];
     const open = new Map<string, Open>();
-    const pending = new Map<
-      string,
-      { entry: number; stop: number; target: number; score: number; reasons: string[] }
-    >();
+    const pending = new Map<string, EntrySignal & { placedAt: number }>();
     let realized = 0;
     let halted = false;
     const steps = new Map<number, { symbol: string; index: number; candles: readonly Candle[] }[]>();
@@ -81,9 +82,19 @@ export function backtest(
         // A pending entry fills at this candle's open.
         const plan = pending.get(symbol);
         if (plan) {
-          pending.delete(symbol);
-          if (!halted && startMinute < minutesOf(s.squareOff)) {
-            const fill = round2(candle.open * (1 + slip));
+          const limit = plan.order === "limit";
+          let fill: number | undefined;
+          if (halted || startMinute >= minutesOf(s.squareOff)) pending.delete(symbol);
+          else if (!limit) {
+            pending.delete(symbol);
+            fill = round2(candle.open * (1 + slip));
+          } else if (time >= plan.placedAt + (plan.expiresAfterMin ?? 60) * 60_000) pending.delete(symbol);
+          else if (candle.low <= plan.entry) {
+            pending.delete(symbol);
+            fill = round2(Math.min(candle.open, plan.entry));
+          } else if (plan.cancelAbove !== undefined && candle.high >= plan.cancelAbove)
+            pending.delete(symbol);
+          if (fill !== undefined) {
             const committed = [...open.values()].reduce(
               (sum, o) => sum + (o.trade.entryPrice ?? 0) * o.trade.quantity,
               0,
@@ -106,7 +117,9 @@ export function backtest(
                 highest: fill,
                 entryPrice: fill,
                 entryTime: time,
+                strategy: strategy.name,
               };
+              if (plan.breakevenAt !== undefined) trade.breakevenAt = plan.breakevenAt;
               open.set(symbol, { trade, history: candles.slice(0, index) as Candle[] });
               dayTrades.push(trade);
             }
@@ -133,20 +146,17 @@ export function backtest(
           else if (candle.high >= t.target)
             close(Math.max(t.target, candle.open) * (1 - slip), "target", time);
           else {
-            const history = candles.slice(0, index + 1) as Candle[];
-            const decision = evaluateExit(
-              {
-                entry: t.entryPrice as number,
-                stop: t.stop,
-                initialStop: t.initialStop,
-                target: t.target,
-                highest: t.highest,
-              },
-              candle.close,
-              history,
-              config.strategy,
-            );
+            const history = candles.slice(Math.max(0, index - 400), index + 1) as Candle[];
             t.highest = Math.max(t.highest, candle.high);
+            const trade: Parameters<Strategy["exit"]>[0] = {
+              entry: t.entryPrice as number,
+              stop: t.stop,
+              initialStop: t.initialStop,
+              target: t.target,
+              highest: t.highest,
+            };
+            if (t.breakevenAt !== undefined) trade.breakevenAt = t.breakevenAt;
+            const decision = strategy.exit(trade, candle.close, history);
             t.stop = Math.max(t.stop, decision.stop);
             if (decision.exit && decision.reason !== "stop" && decision.reason !== "target")
               close(candle.close * (1 - slip), decision.reason, time + interval);
@@ -184,16 +194,9 @@ export function backtest(
         const lastExit = Math.max(0, ...past.map((t) => t.exitTime ?? 0));
         if (lastExit && time + interval - lastExit < config.risk.reentryCooldownMin * 60_000) continue;
         if (candle.close < config.risk.minPrice || candle.close > config.risk.maxPrice) continue;
-        const verdict = evaluateEntry(candles.slice(Math.max(0, index - 400), index + 1), config.strategy);
-        if (verdict.action === "buy") {
-          pending.set(symbol, {
-            entry: verdict.entry,
-            stop: verdict.stop,
-            target: verdict.target,
-            score: verdict.score,
-            reasons: verdict.reasons,
-          });
-        }
+        if (pending.has(symbol)) continue;
+        const verdict = strategy.entry(candles.slice(Math.max(0, index - 400), index + 1));
+        if (verdict.action === "buy") pending.set(symbol, { ...verdict, placedAt: time + interval });
       }
     }
     // Anything still open at the end of the data for the day is closed at its last price.

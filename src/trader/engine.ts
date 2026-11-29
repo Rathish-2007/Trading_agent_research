@@ -28,7 +28,8 @@ import {
   type StateStore,
   type TradeRecord,
 } from "./state.js";
-import { evaluateEntry, evaluateExit, type EntrySignal } from "./strategy.js";
+import { type Strategy, trendCandles } from "./strategies.js";
+import type { EntrySignal } from "./strategy.js";
 import { type Broker, BrokerError, type Candle, INTERVAL_MS, type Order } from "./types.js";
 
 /** Where messages to you go: Telegram, or the console when Telegram is not set up. */
@@ -62,6 +63,8 @@ export type EngineDeps = {
   /** The Kite client for logins and data (also behind the paper broker). */
   kite?: KiteClient;
   research?: Research;
+  /** The strategy to trade; the built-in trend-candles strategy when not given. */
+  strategy?: Strategy;
   now?: () => number;
 };
 
@@ -73,6 +76,7 @@ export class TraderEngine {
   private readonly reporter: Reporter;
   private readonly kite: KiteClient | undefined;
   private readonly research: Research | undefined;
+  readonly strategy: Strategy;
   private readonly now: () => number;
   private day: DayState;
   private control: Control;
@@ -91,6 +95,7 @@ export class TraderEngine {
     this.reporter = deps.reporter;
     this.kite = deps.kite;
     this.research = deps.research;
+    this.strategy = deps.strategy ?? trendCandles(deps.config.strategy);
     this.now = deps.now ?? Date.now;
     this.control = this.store.loadControl();
     const date = istDate(this.now());
@@ -266,7 +271,7 @@ export class TraderEngine {
         trade.status = "cancelled";
         trade.note = "approval timed out";
         await this.say("signal", `⌛ ${trade.symbol} signal expired without approval.`);
-      } else if (trade.status === "entering") await this.checkEntry(trade, orders, now);
+      } else if (trade.status === "entering") await this.checkEntry(trade, orders, prices, now);
       else if (trade.status === "exiting") await this.checkExit(trade, orders, prices, now);
       else if (trade.status === "open") await this.checkOpen(trade, orders, prices);
     }
@@ -283,7 +288,12 @@ export class TraderEngine {
     this.save();
   }
 
-  private async checkEntry(trade: TradeRecord, orders: Map<string, Order>, now: number): Promise<void> {
+  private async checkEntry(
+    trade: TradeRecord,
+    orders: Map<string, Order>,
+    prices: ReadonlyMap<string, number>,
+    now: number,
+  ): Promise<void> {
     const order = trade.entryOrderId
       ? (orders.get(trade.entryOrderId) ?? (await this.broker.order(trade.entryOrderId)))
       : undefined;
@@ -296,16 +306,21 @@ export class TraderEngine {
       await this.say("order", `⚠️ ${trade.symbol} entry ${order.status.toLowerCase()}: ${trade.note}`);
       return;
     }
-    if (now - (trade.entryTime ?? now) > this.config.execution.fillTimeoutSec * 1000) {
+    const price = prices.get(trade.symbol);
+    const expired =
+      trade.expiresAt !== undefined
+        ? now > trade.expiresAt
+        : now - (trade.entryTime ?? now) > this.config.execution.fillTimeoutSec * 1000;
+    const ranAway = trade.cancelAbove !== undefined && price !== undefined && price >= trade.cancelAbove;
+    if (expired || ranAway) {
       await this.broker.cancelOrder(order.id);
       const final = await this.broker.order(order.id);
       if (final.filled > 0) return this.entered(trade, final.averagePrice, final.filled);
       trade.status = "cancelled";
-      trade.note = "entry not filled in time";
-      await this.say(
-        "order",
-        `⌛ ${trade.symbol} entry not filled within ${this.config.execution.fillTimeoutSec}s, cancelled.`,
-      );
+      trade.note = ranAway
+        ? `price reached ₹${trade.cancelAbove} before the limit filled`
+        : "entry not filled in time";
+      await this.say("order", `⌛ ${trade.symbol} entry cancelled: ${trade.note}.`);
     }
   }
 
@@ -367,18 +382,15 @@ export class TraderEngine {
     }
     const price = prices.get(trade.symbol);
     if (price === undefined || trade.entryPrice === undefined) return;
-    const decision = evaluateExit(
-      {
-        entry: trade.entryPrice,
-        stop: trade.stop,
-        initialStop: trade.initialStop,
-        target: trade.target,
-        highest: trade.highest,
-      },
-      price,
-      this.candles.get(trade.symbol) ?? [],
-      this.config.strategy,
-    );
+    const open: Parameters<Strategy["exit"]>[0] = {
+      entry: trade.entryPrice,
+      stop: trade.stop,
+      initialStop: trade.initialStop,
+      target: trade.target,
+      highest: trade.highest,
+    };
+    if (trade.breakevenAt !== undefined) open.breakevenAt = trade.breakevenAt;
+    const decision = this.strategy.exit(open, price, this.candles.get(trade.symbol) ?? []);
     trade.highest = Math.max(trade.highest, price);
     if (decision.stop > trade.stop) {
       const raised = decision.stop;
@@ -516,7 +528,7 @@ export class TraderEngine {
   // Entries -------------------------------------------------------------------------------------------
 
   private async scanIfCandleClosed(now: number): Promise<void> {
-    const interval = INTERVAL_MS[this.config.strategy.interval];
+    const interval = INTERVAL_MS[this.strategy.interval];
     const open = istInstant(this.day.date, this.config.session.open);
     const boundary = open + Math.floor((now - open) / interval) * interval;
     // Wait a few seconds after the candle closes so Kite has published it.
@@ -542,7 +554,7 @@ export class TraderEngine {
         continue;
       }
       if (open.includes(symbol) || avoid.has(symbol)) continue;
-      const verdict = evaluateEntry(candles, this.config.strategy);
+      const verdict = this.strategy.entry(candles);
       if (verdict.action === "buy") {
         if (prefer.has(symbol)) verdict.score = Math.min(100, verdict.score + 10);
         found.push({ symbol, signal: verdict });
@@ -555,18 +567,12 @@ export class TraderEngine {
   }
 
   private async refreshCandles(symbol: string, now: number): Promise<Candle[]> {
-    const interval = INTERVAL_MS[this.config.strategy.interval];
+    const interval = INTERVAL_MS[this.strategy.interval];
     const cached = this.candles.get(symbol) ?? [];
     const from = cached.length
       ? (cached.at(-1) as Candle).time
       : istInstant(addDays(this.day.date, -7), "09:15");
-    const fresh = await this.broker.candles(
-      symbol,
-      this.config.exchange,
-      this.config.strategy.interval,
-      from,
-      now,
-    );
+    const fresh = await this.broker.candles(symbol, this.config.exchange, this.strategy.interval, from, now);
     const merged = cached.filter((c) => c.time < from).concat(fresh);
     // Only closed candles: the one still forming would change under the strategy's feet.
     const closed = merged.filter((c) => c.time + interval <= now).slice(-400);
@@ -608,12 +614,19 @@ export class TraderEngine {
       initialStop: signal.stop,
       target: signal.target,
       highest: signal.entry,
+      strategy: this.strategy.name,
     };
+    if (signal.order === "limit") {
+      trade.orderType = "limit";
+      trade.expiresAt = now + (signal.expiresAfterMin ?? 60) * 60_000;
+    }
+    if (signal.breakevenAt !== undefined) trade.breakevenAt = signal.breakevenAt;
+    if (signal.cancelAbove !== undefined) trade.cancelAbove = signal.cancelAbove;
     this.day.trades.push(trade);
     const risk = round2((signal.entry - signal.stop) * size.quantity);
     const text = [
-      `📈 BUY signal: ${symbol} (score ${signal.score})`,
-      `${size.quantity} shares @ ~₹${signal.entry} = ₹${round2(size.quantity * signal.entry)}`,
+      `📈 BUY signal: ${symbol} (${this.strategy.name}, score ${signal.score})`,
+      `${size.quantity} shares ${signal.order === "limit" ? "limit" : "@ ~"}₹${signal.entry} = ₹${round2(size.quantity * signal.entry)}`,
       `Stop ₹${signal.stop} (risk ₹${risk}) · Target ₹${signal.target}`,
       `Why: ${signal.reasons.join(", ")}`,
     ].join("\n");
@@ -649,7 +662,10 @@ export class TraderEngine {
     }
     const price = (await this.broker.ltp([trade.symbol], this.config.exchange)).get(trade.symbol);
     if (price === undefined) return `No price for ${trade.symbol} right now; try again.`;
-    if (Math.abs(price / trade.signalPrice - 1) * 100 > this.config.approval.maxDriftPct) {
+    if (
+      trade.orderType !== "limit" &&
+      Math.abs(price / trade.signalPrice - 1) * 100 > this.config.approval.maxDriftPct
+    ) {
       trade.status = "cancelled";
       trade.note = `price moved to ₹${price} since the signal`;
       this.save();
@@ -673,7 +689,11 @@ export class TraderEngine {
     const price =
       (await this.broker.ltp([trade.symbol], this.config.exchange)).get(trade.symbol) ?? trade.signalPrice;
     const { tickSize } = await this.broker.instrument(trade.symbol, this.config.exchange);
-    const limit = toTick(price * (1 + this.config.execution.limitBufferPct / 100), tickSize, "up");
+    // A limit entry waits at its price; a market entry is a limit just through the last price.
+    const limit =
+      trade.orderType === "limit" && price > trade.signalPrice
+        ? toTick(trade.signalPrice, tickSize, "down")
+        : toTick(price * (1 + this.config.execution.limitBufferPct / 100), tickSize, "up");
     try {
       trade.entryOrderId = await this.order({
         symbol: trade.symbol,

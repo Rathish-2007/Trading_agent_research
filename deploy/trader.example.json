@@ -1,5 +1,7 @@
 {
   "mode": "paper",
+  "strategyName": "trend-candles",
+  "data": "kite",
   "capital": 20000,
   "product": "MIS",
   "watchlist": ["RELIANCE", "HDFCBANK", "ICICIBANK", "INFY", "TCS", "SBIN", "AXISBANK", "LT", "ITC", "BHARTIARTL"],

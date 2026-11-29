@@ -247,7 +247,7 @@ async function runBacktest(config: TraderConfig, args: string[]): Promise<void> 
   }
   console.log(
     [
-      `Capital ₹${config.capital} · ${symbols.length} symbols · ${from} → ${to} · data: ${config.data}`,
+      `Capital ₹${config.capital} · ${symbols.length} symbols · ${from} → ${to} · ${config.product === "CNC" ? "delivery (CNC, held overnight)" : "intraday (MIS)"} · data: ${config.data}`,
       "",
       "strategy         trades  win rate  prof.f.    net P&L   return   max DD",
       ...table,
@@ -274,7 +274,7 @@ async function main(): Promise<void> {
         "  backtest    [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--symbols A,B] [--compare] [--trades]",
         "  strategies  list the strategies installed here",
         "  report      [--date YYYY-MM-DD] rebuild a day's report",
-        "Options: --config <file> · --strategy <name> · --data kite|yahoo",
+        "Options: --config <file> · --strategy <name> · --data kite|yahoo · --product MIS|CNC",
       ].join("\n"),
     );
     return;
@@ -284,6 +284,8 @@ async function main(): Promise<void> {
   if (strategyFlag) config.strategyName = strategyFlag;
   const dataFlag = flag(args, "--data");
   if (dataFlag === "kite" || dataFlag === "yahoo") config.data = dataFlag;
+  const productFlag = flag(args, "--product")?.toUpperCase();
+  if (productFlag === "MIS" || productFlag === "CNC") config.product = productFlag;
   if (command === "strategies") {
     for (const [name, factory] of await availableStrategies()) {
       const s = factory(config.strategy);

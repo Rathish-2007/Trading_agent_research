@@ -581,6 +581,15 @@ export class TraderEngine {
   }
 
   private async consider(symbol: string, signal: EntrySignal, now: number): Promise<void> {
+    if (signal.side === "short") {
+      log(
+        this.day,
+        "signal",
+        `${symbol} short signal (score ${signal.score}) skipped: the live bot trades long only`,
+        now,
+      );
+      return;
+    }
     const verdict = canEnter(this.config, this.control, this.day, symbol, signal.entry, now);
     if (!verdict.ok) {
       log(this.day, "signal", `${symbol} buy signal (score ${signal.score}) skipped: ${verdict.reason}`, now);

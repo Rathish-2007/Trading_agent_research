@@ -70,8 +70,9 @@ export async function availableStrategies(): Promise<Map<string, Factory>> {
     try {
       // A variable path keeps the compiler from requiring the file: it exists only where it was installed.
       const path = `./strategies/${name}.js`;
-      const mod = (await import(path)) as { create?: Factory };
+      const mod = (await import(path)) as { create?: Factory; variants?: Record<string, Factory> };
       if (mod.create) out.set(name, mod.create);
+      for (const [variant, factory] of Object.entries(mod.variants ?? {})) out.set(variant, factory);
     } catch {
       // Not installed.
     }

@@ -350,6 +350,11 @@ describe("charges and research", () => {
     const trade = { entryPrice: 1000, exitPrice: 1010, quantity: 10 } as TradeRecord;
     // brokerage 3+3.03, STT 2.525, exchange ~0.62, SEBI ~0.02, stamp 0.3, GST ~1.20
     expect(chargesOf(trade, config.charges)).toBeCloseTo(10.69, 1);
+    // Delivery: no brokerage, STT 0.1% both ways, 0.015% stamp, DP charge on the sale.
+    expect(chargesOf({ ...trade, product: "CNC" } as TradeRecord, config.deliveryCharges)).toBeCloseTo(
+      38.28,
+      1,
+    );
   });
   test("research reads the JSON verdict and keeps to the watchlist", async () => {
     expect(lastJson('text ```json\n{"avoid":["A"]}\n``` more')).toEqual({ avoid: ["A"] });

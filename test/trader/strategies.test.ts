@@ -238,3 +238,78 @@ describe("yahoo data", () => {
     await expect(yahoo.candles("INFY", "NSE", "3minute", now - 1000, now)).rejects.toThrow(/does not offer/);
   });
 });
+
+describe("backtest: shorts and delivery", () => {
+  const base = [...priorDay(), ...setupCandles()];
+  const last = base.at(-1) as Candle;
+  const L = last.close;
+  const step = (i: number, o: number, h: number, l: number, c: number): Candle => ({
+    time: last.time + i * 300_000,
+    open: o,
+    high: h,
+    low: l,
+    close: c,
+    volume: 1000,
+  });
+  const onlyAt = (signal: Strategy["entry"]): Strategy => ({
+    ...dipBuyer,
+    entry: (candles) =>
+      candles.at(-1)?.time === last.time ? signal(candles) : { action: "none", reasons: ["-"] },
+  });
+
+  test("a short fills on the rally to its limit and profits when the price falls to target", () => {
+    const config: TraderConfig = { ...structuredClone(DEFAULTS), watchlist: ["DEMO"] };
+    config.paper.slippagePct = 0;
+    const shorter = onlyAt(() => ({
+      action: "buy",
+      side: "short",
+      entry: L + 1,
+      stop: L + 3,
+      target: L - 2,
+      order: "limit",
+      breakevenAt: L,
+      cancelAbove: L - 1,
+      expiresAfterMin: 30,
+      score: 60,
+      reasons: ["test short"],
+    }));
+    const after = [step(1, L, L + 1.2, L - 0.2, L + 0.5), step(2, L + 0.5, L + 0.6, L - 2.5, L - 2.3)];
+    const { trades } = backtest(config, new Map([["DEMO", [...base, ...after]]]), "2026-11-30", shorter);
+    expect(trades[0]?.side).toBe("short");
+    expect(trades[0]?.entryPrice).toBe(Math.round((L + 1) * 100) / 100);
+    expect(trades[0]?.exitReason).toBe("target");
+    expect(trades[0]?.exitPrice).toBe(Math.round((L - 2) * 100) / 100);
+    expect(trades[0]?.pnl).toBeGreaterThan(0);
+  });
+
+  test("delivery (CNC) holds overnight; intraday (MIS) squares off; CNC never shorts", () => {
+    const buyer = onlyAt(() => ({
+      action: "buy",
+      entry: L,
+      stop: L - 2,
+      target: L + 3,
+      score: 60,
+      reasons: ["test"],
+    }));
+    const nextDay = istInstant("2026-12-01", "09:15");
+    const after = [
+      step(1, L, L + 0.5, L - 0.5, L + 0.2),
+      { time: nextDay, open: L + 0.5, high: L + 3.5, low: L + 0.4, close: L + 3.2, volume: 1000 },
+    ];
+    const data = new Map([["DEMO", [...base, ...after]]]);
+    const cnc: TraderConfig = { ...structuredClone(DEFAULTS), product: "CNC" };
+    const mis: TraderConfig = { ...structuredClone(DEFAULTS), product: "MIS" };
+    expect(backtest(cnc, data, "2026-11-30", buyer).trades[0]?.exitReason).toBe("target");
+    expect(backtest(mis, data, "2026-11-30", buyer).trades[0]?.exitReason).toBe("square-off time");
+    const shortOnly = onlyAt(() => ({
+      action: "buy",
+      side: "short",
+      entry: L,
+      stop: L + 2,
+      target: L - 3,
+      score: 60,
+      reasons: ["t"],
+    }));
+    expect(backtest(cnc, data, "2026-11-30", shortOnly).trades).toHaveLength(0);
+  });
+});

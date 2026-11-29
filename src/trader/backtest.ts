@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Replays the strategy over past candles with the same entry rules, exits, position sizing and daily
+ * Replays a strategy over past candles with the same entry rules, exits, position sizing and daily
  * limits the live engine uses, to see how a set of settings would have done before risking money.
  *
  * Fills are modelled conservatively: market entries at the open of the candle after the signal, plus
- * slippage; limit entries when a later candle trades down to the limit (at the limit, or the open if it
- * gaps below), cancelled when they expire or the price first reaches the strategy's cancel level;
+ * slippage; limit entries when a later candle trades through the limit (at the limit, or the open if it
+ * gaps past it), cancelled when they expire or the price first reaches the strategy's cancel level;
  * when one candle touches both the stop and the target, the stop is assumed to come first; a gap through
- * the stop fills at the open. Results are an estimate, not a promise: real fills, news and liquidity differ.
+ * the stop fills at the open. Intraday (MIS) trades are closed at square-off time; delivery (CNC) trades
+ * are held across days until their stop or target. Short trades are simulated as long trades on the
+ * mirror-image price series (every price negated, highs and lows swapped), which turns every rule
+ * around exactly. Results are an estimate, not a promise: real fills, news and liquidity differ.
  */
 
 import { istDate, istMinutes, minutesOf } from "./clock.js";
 import type { TraderConfig } from "./config.js";
-import { chargesOf } from "./report.js";
+import { chargesOf, ratesFor } from "./report.js";
 import { positionSize } from "./risk.js";
 import { round2, type TradeRecord } from "./state.js";
 import { type Strategy, trendCandles } from "./strategies.js";
@@ -39,7 +42,34 @@ export type BacktestResult = {
   };
 };
 
-type Open = { trade: TradeRecord; history: Candle[] };
+/** The mirror image of a candle: prices negated, high and low swapped. */
+function mirror(c: Candle): Candle {
+  return { time: c.time, open: -c.open, high: -c.low, low: -c.high, close: -c.close, volume: c.volume };
+}
+
+/** A signal's levels in the price space it trades in: as they are for longs, negated for shorts. */
+function toSpace(signal: EntrySignal): EntrySignal {
+  if (signal.side !== "short") return signal;
+  const out: EntrySignal = { ...signal, entry: -signal.entry, stop: -signal.stop, target: -signal.target };
+  if (signal.breakevenAt !== undefined) out.breakevenAt = -signal.breakevenAt;
+  if (signal.cancelAbove !== undefined) out.cancelAbove = -signal.cancelAbove;
+  return out;
+}
+
+/**
+ * An open or pending position, kept in its own price space (negated for shorts), so one set of
+ * long-only rules handles both sides.
+ */
+type Position = {
+  side: "long" | "short";
+  record: TradeRecord;
+  entry: number;
+  stop: number;
+  initialStop: number;
+  target: number;
+  highest: number;
+  breakevenAt?: number;
+};
 
 export function backtest(
   config: TraderConfig,
@@ -51,17 +81,39 @@ export function backtest(
   const slip = config.paper.slippagePct / 100;
   const capital = config.capital;
   const s = config.session;
+  const intraday = config.product === "MIS";
   const all: TradeRecord[] = [];
   const days: BacktestResult["days"] = [];
+  const charges = (t: TradeRecord) => chargesOf(t, ratesFor(config, t));
+  // Mirror-image series for short trades, built once.
+  const mirrored = new Map<string, Candle[]>();
+  for (const [symbol, candles] of candlesBySymbol) mirrored.set(symbol, candles.map(mirror));
 
-  // Index each symbol's candles by start time, and collect the trading dates to replay.
   const dates = new Set<string>();
   for (const candles of candlesBySymbol.values()) for (const c of candles) dates.add(istDate(c.time));
   const sortedDates = [...dates].sort().filter((d) => !from || d >= from);
 
+  // Delivery positions live across days, so these sit outside the day loop.
+  const open = new Map<string, Position>();
+  const lastSeen = new Map<string, Candle>();
+
+  const close = (symbol: string, p: Position, priceInSpace: number, reason: string, at: number) => {
+    const t = p.record;
+    const sign = p.side === "short" ? -1 : 1;
+    t.status = "closed";
+    t.exitPrice = round2(sign * priceInSpace);
+    t.exitReason = reason;
+    t.exitTime = at;
+    t.pnl = round2((priceInSpace - p.entry) * t.quantity);
+    open.delete(symbol);
+    return t.pnl - charges(t);
+  };
+  // A fill price made worse by slippage, in a position's own price space.
+  const worseBuy = (x: number) => x + Math.abs(x) * slip;
+  const worseSell = (x: number) => x - Math.abs(x) * slip;
+
   for (const date of sortedDates) {
     const dayTrades: TradeRecord[] = [];
-    const open = new Map<string, Open>();
     const pending = new Map<string, EntrySignal & { placedAt: number }>();
     let realized = 0;
     let halted = false;
@@ -78,30 +130,43 @@ export function backtest(
       const startMinute = istMinutes(time);
       const closeMinute = istMinutes(time + interval);
       for (const { symbol, index, candles } of steps.get(time) ?? []) {
-        const candle = candles[index] as Candle;
-        // A pending entry fills at this candle's open.
+        const real = candles[index] as Candle;
+        lastSeen.set(symbol, real);
+        const space = (side: "long" | "short") => (side === "short" ? mirror(real) : real);
+
+        // A pending entry: market at this open, or limit when this candle trades through it.
         const plan = pending.get(symbol);
         if (plan) {
-          const limit = plan.order === "limit";
+          const side = plan.side ?? "long";
+          const c = space(side);
+          const lv = toSpace(plan);
           let fill: number | undefined;
-          if (halted || startMinute >= minutesOf(s.squareOff)) pending.delete(symbol);
-          else if (!limit) {
+          if (halted || (intraday && startMinute >= minutesOf(s.squareOff))) pending.delete(symbol);
+          else if (plan.order !== "limit") {
             pending.delete(symbol);
-            fill = round2(candle.open * (1 + slip));
+            fill = round2(worseBuy(c.open));
           } else if (time >= plan.placedAt + (plan.expiresAfterMin ?? 60) * 60_000) pending.delete(symbol);
-          else if (candle.low <= plan.entry) {
+          else if (c.low <= lv.entry) {
             pending.delete(symbol);
-            fill = round2(Math.min(candle.open, plan.entry));
-          } else if (plan.cancelAbove !== undefined && candle.high >= plan.cancelAbove)
-            pending.delete(symbol);
-          if (fill !== undefined) {
+            fill = round2(Math.min(c.open, lv.entry));
+          } else if (lv.cancelAbove !== undefined && c.high >= lv.cancelAbove) pending.delete(symbol);
+          if (fill !== undefined && fill > lv.stop) {
             const committed = [...open.values()].reduce(
-              (sum, o) => sum + (o.trade.entryPrice ?? 0) * o.trade.quantity,
+              (sum, o) => sum + Math.abs(o.entry) * o.record.quantity,
               0,
             );
-            const size = positionSize(config, capital, fill, plan.stop, committed, capital - committed);
-            if (size.quantity > 0 && fill > plan.stop) {
-              const trade: TradeRecord = {
+            const price = Math.abs(fill);
+            const size = positionSize(
+              config,
+              capital,
+              price,
+              price - (fill - lv.stop),
+              committed,
+              capital - committed,
+            );
+            if (size.quantity > 0) {
+              const sign = side === "short" ? -1 : 1;
+              const record: TradeRecord = {
                 id: `${symbol}-${time}`,
                 symbol,
                 product: config.product,
@@ -114,74 +179,78 @@ export function backtest(
                 stop: plan.stop,
                 initialStop: plan.stop,
                 target: plan.target,
-                highest: fill,
-                entryPrice: fill,
+                highest: price,
+                entryPrice: round2(sign * fill),
                 entryTime: time,
                 strategy: strategy.name,
               };
-              if (plan.breakevenAt !== undefined) trade.breakevenAt = plan.breakevenAt;
-              open.set(symbol, { trade, history: candles.slice(0, index) as Candle[] });
-              dayTrades.push(trade);
+              if (side === "short") record.side = "short";
+              if (plan.breakevenAt !== undefined) record.breakevenAt = plan.breakevenAt;
+              const position: Position = {
+                side,
+                record,
+                entry: fill,
+                stop: lv.stop,
+                initialStop: lv.stop,
+                target: lv.target,
+                highest: fill,
+              };
+              if (lv.breakevenAt !== undefined) position.breakevenAt = lv.breakevenAt;
+              open.set(symbol, position);
+              dayTrades.push(record);
             }
           }
         }
 
-        // Manage an open trade through this candle.
+        // Manage an open position through this candle.
         const held = open.get(symbol);
-        if (held) {
-          const t = held.trade;
-          const close = (price: number, reason: string, at: number) => {
-            t.status = "closed";
-            t.exitPrice = round2(price);
-            t.exitReason = reason;
-            t.exitTime = at;
-            t.pnl = round2((t.exitPrice - (t.entryPrice as number)) * t.quantity);
-            realized += t.pnl - chargesOf(t, config.charges);
-            open.delete(symbol);
-          };
-          if (startMinute >= minutesOf(s.squareOff) && config.product === "MIS")
-            close(candle.open * (1 - slip), "square-off time", time);
-          else if (candle.open <= t.stop) close(candle.open * (1 - slip), "stop", time);
-          else if (candle.low <= t.stop) close(t.stop * (1 - slip), "stop", time);
-          else if (candle.high >= t.target)
-            close(Math.max(t.target, candle.open) * (1 - slip), "target", time);
+        if (held && held.record.entryTime !== undefined) {
+          const c = space(held.side);
+          if (intraday && startMinute >= minutesOf(s.squareOff))
+            realized += close(symbol, held, worseSell(c.open), "square-off time", time);
+          else if (c.open <= held.stop) realized += close(symbol, held, worseSell(c.open), "stop", time);
+          else if (c.low <= held.stop) realized += close(symbol, held, worseSell(held.stop), "stop", time);
+          else if (c.high >= held.target)
+            realized += close(symbol, held, worseSell(Math.max(held.target, c.open)), "target", time);
           else {
-            const history = candles.slice(Math.max(0, index - 400), index + 1) as Candle[];
-            t.highest = Math.max(t.highest, candle.high);
+            const series = held.side === "short" ? (mirrored.get(symbol) as Candle[]) : (candles as Candle[]);
+            held.highest = Math.max(held.highest, c.high);
             const trade: Parameters<Strategy["exit"]>[0] = {
-              entry: t.entryPrice as number,
-              stop: t.stop,
-              initialStop: t.initialStop,
-              target: t.target,
-              highest: t.highest,
+              entry: held.entry,
+              stop: held.stop,
+              initialStop: held.initialStop,
+              target: held.target,
+              highest: held.highest,
             };
-            if (t.breakevenAt !== undefined) trade.breakevenAt = t.breakevenAt;
-            const decision = strategy.exit(trade, candle.close, history);
-            t.stop = Math.max(t.stop, decision.stop);
-            if (decision.exit && decision.reason !== "stop" && decision.reason !== "target")
-              close(candle.close * (1 - slip), decision.reason, time + interval);
+            if (held.breakevenAt !== undefined) trade.breakevenAt = held.breakevenAt;
+            const decision = strategy.exit(trade, c.close, series.slice(Math.max(0, index - 400), index + 1));
+            held.stop = Math.max(held.stop, decision.stop);
+            if (decision.exit && decision.reason !== "stop" && decision.reason !== "target") {
+              realized += close(symbol, held, worseSell(c.close), decision.reason, time + interval);
+            }
           }
         }
 
         if (!halted && realized <= -(capital * config.risk.maxDailyLossPct) / 100) {
           halted = true;
-          for (const [sym, o] of open) {
-            const last = candlesBySymbol.get(sym)?.find((c) => c.time === time);
-            const price = (last?.close ?? o.trade.entryPrice ?? 0) * (1 - slip);
-            o.trade.status = "closed";
-            o.trade.exitPrice = round2(price);
-            o.trade.exitReason = "daily loss limit";
-            o.trade.exitTime = time + interval;
-            o.trade.pnl = round2((o.trade.exitPrice - (o.trade.entryPrice as number)) * o.trade.quantity);
-            realized += o.trade.pnl - chargesOf(o.trade, config.charges);
+          for (const [sym, p] of [...open]) {
+            if (!intraday && !dayTrades.includes(p.record)) continue; // older delivery holdings keep their own stops
+            const last = lastSeen.get(sym) ?? real;
+            realized += close(
+              sym,
+              p,
+              worseSell(p.side === "short" ? -last.close : last.close),
+              "daily loss limit",
+              time + interval,
+            );
           }
-          open.clear();
         }
 
         // Look for an entry on this closed candle.
         if (
           halted ||
           open.has(symbol) ||
+          pending.has(symbol) ||
           closeMinute < minutesOf(s.entryFrom) ||
           closeMinute >= minutesOf(s.entryUntil) ||
           open.size + pending.size >= config.risk.maxOpenPositions ||
@@ -193,25 +262,39 @@ export function backtest(
         if (config.risk.noReentryAfterStop && past.some((t) => t.exitReason === "stop")) continue;
         const lastExit = Math.max(0, ...past.map((t) => t.exitTime ?? 0));
         if (lastExit && time + interval - lastExit < config.risk.reentryCooldownMin * 60_000) continue;
-        if (candle.close < config.risk.minPrice || candle.close > config.risk.maxPrice) continue;
-        if (pending.has(symbol)) continue;
+        if (real.close < config.risk.minPrice || real.close > config.risk.maxPrice) continue;
         const verdict = strategy.entry(candles.slice(Math.max(0, index - 400), index + 1));
-        if (verdict.action === "buy") pending.set(symbol, { ...verdict, placedAt: time + interval });
+        if (verdict.action !== "buy") continue;
+        // Short selling is intraday only in Indian cash equities.
+        if (verdict.side === "short" && !intraday) continue;
+        pending.set(symbol, { ...verdict, placedAt: time + interval });
       }
     }
-    // Anything still open at the end of the data for the day is closed at its last price.
-    for (const [symbol, o] of open) {
-      const last = [...(candlesBySymbol.get(symbol) ?? [])].reverse().find((c) => istDate(c.time) === date);
-      const t = o.trade;
-      t.status = "closed";
-      t.exitPrice = round2((last?.close ?? t.entryPrice ?? 0) * (1 - slip));
-      t.exitReason = config.product === "MIS" ? "square-off time" : "end of data";
-      t.exitTime = last ? last.time + interval : (t.entryTime ?? 0);
-      t.pnl = round2((t.exitPrice - (t.entryPrice as number)) * t.quantity);
-      realized += t.pnl - chargesOf(t, config.charges);
+    // End of the day: intraday positions still open are closed at the last price.
+    if (intraday) {
+      for (const [symbol, p] of [...open]) {
+        const last = lastSeen.get(symbol);
+        const lastInSpace = last ? (p.side === "short" ? -last.close : last.close) : p.entry;
+        realized += close(
+          symbol,
+          p,
+          worseSell(lastInSpace),
+          "square-off time",
+          last ? last.time + interval : (p.record.entryTime ?? 0),
+        );
+      }
     }
     all.push(...dayTrades);
-    if (dayTrades.length) days.push({ date, net: round2(realized), trades: dayTrades.length });
+    if (dayTrades.length || realized !== 0)
+      days.push({ date, net: round2(realized), trades: dayTrades.length });
+  }
+  // End of the data: delivery positions still held are valued at the last price.
+  for (const [symbol, p] of [...open]) {
+    const last = lastSeen.get(symbol);
+    const lastInSpace = last ? (p.side === "short" ? -last.close : last.close) : p.entry;
+    const net = close(symbol, p, lastInSpace, "end of data (still held)", last ? last.time + interval : 0);
+    const day = days.at(-1);
+    if (day) day.net = round2(day.net + net);
   }
   return { trades: all, days, stats: statsOf(all, days, capital, config) };
 }
@@ -222,11 +305,11 @@ function statsOf(
   capital: number,
   config: TraderConfig,
 ): BacktestResult["stats"] {
-  const pnls = trades.map((t) => (t.pnl ?? 0) - chargesOf(t, config.charges));
+  const pnls = trades.map((t) => (t.pnl ?? 0) - chargesOf(t, ratesFor(config, t)));
   const wins = pnls.filter((p) => p > 0);
   const losses = pnls.filter((p) => p <= 0);
   const gross = round2(trades.reduce((s, t) => s + (t.pnl ?? 0), 0));
-  const charges = round2(trades.reduce((s, t) => s + chargesOf(t, config.charges), 0));
+  const charges = round2(trades.reduce((s, t) => s + chargesOf(t, ratesFor(config, t)), 0));
   const net = round2(gross - charges);
   let peak = 0;
   let equity = 0;

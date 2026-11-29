@@ -7,7 +7,7 @@
 
 import { writeFileSync } from "node:fs";
 import { istClock } from "./clock.js";
-import type { TraderConfig } from "./config.js";
+import type { ChargeRates, TraderConfig } from "./config.js";
 import { type DayState, round2, type StateStore, type TradeRecord } from "./state.js";
 
 export type DaySummary = {
@@ -23,25 +23,35 @@ export type DaySummary = {
 };
 
 /** Estimated statutory charges and brokerage for one round trip. */
-export function chargesOf(trade: TradeRecord, rates: TraderConfig["charges"]): number {
+/** The charge rates for a trade's product: delivery (CNC) or intraday (MIS). */
+export function ratesFor(
+  config: Pick<TraderConfig, "charges" | "deliveryCharges">,
+  trade: Pick<TradeRecord, "product">,
+): ChargeRates {
+  return trade.product === "CNC" ? config.deliveryCharges : config.charges;
+}
+
+export function chargesOf(trade: TradeRecord, rates: ChargeRates): number {
   if (trade.entryPrice === undefined || trade.exitPrice === undefined) return 0;
-  const buy = trade.entryPrice * trade.quantity;
-  const sell = trade.exitPrice * trade.quantity;
+  // A short trade sells first (at entry) and buys back later (at exit).
+  const short = trade.side === "short";
+  const buy = (short ? trade.exitPrice : trade.entryPrice) * trade.quantity;
+  const sell = (short ? trade.entryPrice : trade.exitPrice) * trade.quantity;
   const brokerage =
     Math.min(rates.brokerageCap, (buy * rates.brokeragePct) / 100) +
     Math.min(rates.brokerageCap, (sell * rates.brokeragePct) / 100);
-  const stt = (sell * rates.sttSellPct) / 100;
+  const stt = (sell * rates.sttSellPct) / 100 + (buy * (rates.sttBuyPct ?? 0)) / 100;
   const exchange = ((buy + sell) * rates.exchangePct) / 100;
   const sebi = ((buy + sell) / 1e7) * rates.sebiPerCrore;
   const stamp = (buy * rates.stampBuyPct) / 100;
   const gst = ((brokerage + exchange + sebi) * rates.gstPct) / 100;
-  return round2(brokerage + stt + exchange + sebi + stamp + gst);
+  return round2(brokerage + stt + exchange + sebi + stamp + gst + (rates.dpPerSell ?? 0));
 }
 
 export function summarizeDay(day: DayState, config: TraderConfig): DaySummary {
   const trades = day.trades.filter((t) => t.status === "closed");
   const gross = round2(trades.reduce((s, t) => s + (t.pnl ?? 0), 0));
-  const charges = round2(trades.reduce((s, t) => s + chargesOf(t, config.charges), 0));
+  const charges = round2(trades.reduce((s, t) => s + chargesOf(t, ratesFor(config, t)), 0));
   const sorted = [...trades].sort((a, b) => (b.pnl ?? 0) - (a.pnl ?? 0));
   const summary: DaySummary = {
     trades,

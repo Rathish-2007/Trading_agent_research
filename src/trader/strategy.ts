@@ -72,6 +72,11 @@ export type EntrySignal = {
   entry: number;
   stop: number;
   target: number;
+  /**
+   * "short": sell first and buy back later (intraday only). Prices stay real prices: the stop is above
+   * the entry, the target below, and `breakevenAt` / `cancelAbove` are levels the price falls to.
+   */
+  side?: "long" | "short";
   /** "limit": wait for the price to come back to `entry`. Default "market": buy now. */
   order?: "market" | "limit";
   /** Move the stop to the entry price once the price reaches this level. */

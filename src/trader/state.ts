@@ -39,6 +39,8 @@ export type TradeRecord = {
   exitPrice?: number;
   exitTime?: number;
   exitReason?: string;
+  /** "short" for a trade that sells first; long when unset. */
+  side?: "long" | "short";
   /** The strategy that produced the signal. */
   strategy?: string;
   /** "limit" when the entry waits for the price to come back. */

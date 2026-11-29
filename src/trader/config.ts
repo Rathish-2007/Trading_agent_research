@@ -81,17 +81,25 @@ export type TraderConfig = {
     timeoutSec: number;
   };
   paper: { startingCash: number; slippagePct: number };
-  /** Rates for the charges estimate in reports (Zerodha equity intraday by default; check them against Zerodha's charges page). */
-  charges: {
-    brokeragePct: number;
-    brokerageCap: number;
-    sttSellPct: number;
-    exchangePct: number;
-    sebiPerCrore: number;
-    stampBuyPct: number;
-    gstPct: number;
-  };
+  /** Rates for the charges estimate on intraday (MIS) trades (Zerodha's equity intraday rates by default). */
+  charges: ChargeRates;
+  /** Rates for delivery (CNC) trades: no brokerage, STT both ways, a depository charge per sale. */
+  deliveryCharges: ChargeRates;
   dataDir: string;
+};
+
+export type ChargeRates = {
+  brokeragePct: number;
+  brokerageCap: number;
+  sttSellPct: number;
+  exchangePct: number;
+  sebiPerCrore: number;
+  stampBuyPct: number;
+  gstPct: number;
+  /** STT on the buy side (delivery only). */
+  sttBuyPct?: number;
+  /** Depository (DP) charge per sell of a delivery holding, ₹ including GST. */
+  dpPerSell?: number;
 };
 
 export const DEFAULTS: TraderConfig = {
@@ -150,6 +158,17 @@ export const DEFAULTS: TraderConfig = {
     sebiPerCrore: 10,
     stampBuyPct: 0.003,
     gstPct: 18,
+  },
+  deliveryCharges: {
+    brokeragePct: 0,
+    brokerageCap: 0,
+    sttSellPct: 0.1,
+    sttBuyPct: 0.1,
+    exchangePct: 0.00307,
+    sebiPerCrore: 10,
+    stampBuyPct: 0.015,
+    gstPct: 18,
+    dpPerSell: 15.93,
   },
   dataDir: join(homedir(), ".tradingagents", "trader"),
 };

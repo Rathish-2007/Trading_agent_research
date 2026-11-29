@@ -4,3 +4,7 @@ coverage/
 *.log
 .env
 dist-bin/
+
+# Kite trader secrets and state
+trader.env
+.tradingagents/

@@ -118,6 +118,15 @@ For a known kind of research it follows a skill:
 You can add your own agents and skills as Markdown files ([docs/usage.md](docs/usage.md)). TradingAgents researches
 and answers; it does not place trades.
 
+## Kite trader (Zerodha)
+
+This copy adds `tradingagents-trader`, an automated trading agent for a Zerodha Kite account. It trades
+NSE stocks from open to close within the capital you set, using candle analysis (EMA, RSI, VWAP, ATR and
+candlestick patterns) with strict risk limits. You control it from your phone through Telegram (status,
+pause, kill switch, trade approvals), and it sends an end-of-day PDF report. It starts in paper mode,
+can be backtested on Kite's historical data, and can use TradingAgents for pre-market research. See
+[docs/kite-trader.md](docs/kite-trader.md).
+
 ## Documentation
 
 - [Install](docs/install.md): the installer, npm, release files and updates.

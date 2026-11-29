@@ -1,0 +1,40 @@
+{
+  "mode": "paper",
+  "capital": 20000,
+  "product": "MIS",
+  "watchlist": ["RELIANCE", "HDFCBANK", "ICICIBANK", "INFY", "TCS", "SBIN", "AXISBANK", "LT", "ITC", "BHARTIARTL"],
+  "risk": {
+    "riskPerTradePct": 1,
+    "maxPositionPct": 30,
+    "maxOpenPositions": 3,
+    "maxTradesPerDay": 6,
+    "maxDailyLossPct": 2,
+    "reentryCooldownMin": 30,
+    "noReentryAfterStop": true,
+    "minPrice": 50,
+    "maxPrice": 10000
+  },
+  "session": {
+    "login": "08:30",
+    "open": "09:15",
+    "entryFrom": "09:30",
+    "entryUntil": "14:45",
+    "squareOff": "15:10",
+    "close": "15:30",
+    "report": "15:40"
+  },
+  "holidays": [],
+  "approval": { "required": false, "timeoutSec": 180, "maxDriftPct": 0.5 },
+  "strategy": {
+    "interval": "5minute",
+    "emaFast": 9,
+    "emaSlow": 21,
+    "rsiMin": 50,
+    "rsiMax": 70,
+    "stopAtr": 1.5,
+    "rewardRisk": 2,
+    "volumeMultiple": 1.2
+  },
+  "kite": { "redirectPort": 0 },
+  "ai": { "enabled": false, "command": ["node", "dist/cli/main.js"], "timeoutSec": 600 }
+}

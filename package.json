@@ -9,7 +9,8 @@
     "node": ">=22"
   },
   "bin": {
-    "tradingagents": "dist/cli/main.js"
+    "tradingagents": "dist/cli/main.js",
+    "tradingagents-trader": "dist/trader/main.js"
   },
   "files": [
     "dist"
@@ -20,7 +21,9 @@
     "compile": "npm run build && bun scripts/compile.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p scripts/tsconfig.json",
     "lint": "biome check .",
-    "format": "biome format --write ."
+    "format": "biome format --write .",
+    "trader": "node dist/trader/main.js",
+    "test:trader": "bun test test/trader"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",

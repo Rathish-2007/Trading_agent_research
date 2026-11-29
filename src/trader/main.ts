@@ -204,9 +204,15 @@ async function runBacktest(config: TraderConfig, args: string[]): Promise<void> 
       ?.split(",")
       .map((s) => s.trim().toUpperCase()) ?? config.watchlist;
   const { data } = await build(config);
-  const names = args.includes("--compare")
-    ? [...(await availableStrategies()).keys()]
-    : [config.strategyName];
+  const listed = flag(args, "--strategies")
+    ?.split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const names = listed?.length
+    ? listed
+    : args.includes("--compare")
+      ? [...(await availableStrategies()).keys()]
+      : [config.strategyName];
   const strategies = await Promise.all(names.map((n) => loadStrategy(n, config.strategy)));
   const results: string[] = [];
   const table: string[] = [];
@@ -271,7 +277,7 @@ async function main(): Promise<void> {
         "  run         trade the day (add --live for real orders when mode is live)",
         "  scan        show signals now, without trading",
         "  status      print today's status",
-        "  backtest    [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--symbols A,B] [--compare] [--trades]",
+        "  backtest    [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--symbols A,B] [--compare | --strategies a,b] [--trades]",
         "  strategies  list the strategies installed here",
         "  report      [--date YYYY-MM-DD] rebuild a day's report",
         "Options: --config <file> · --strategy <name> · --data kite|yahoo · --product MIS|CNC",

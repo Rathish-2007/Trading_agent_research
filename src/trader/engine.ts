@@ -571,11 +571,11 @@ export class TraderEngine {
     const cached = this.candles.get(symbol) ?? [];
     const from = cached.length
       ? (cached.at(-1) as Candle).time
-      : istInstant(addDays(this.day.date, -7), "09:15");
+      : istInstant(addDays(this.day.date, -(this.strategy.historyDays ?? 7)), "09:15");
     const fresh = await this.broker.candles(symbol, this.config.exchange, this.strategy.interval, from, now);
     const merged = cached.filter((c) => c.time < from).concat(fresh);
     // Only closed candles: the one still forming would change under the strategy's feet.
-    const closed = merged.filter((c) => c.time + interval <= now).slice(-400);
+    const closed = merged.filter((c) => c.time + interval <= now).slice(-1500);
     this.candles.set(symbol, closed);
     return closed;
   }

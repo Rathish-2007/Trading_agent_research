@@ -14,7 +14,7 @@
  * Options: --config <file> (default ~/.tradingagents/trader.json)
  */
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -29,8 +29,41 @@ import { TradingAgentsResearch } from "./research.js";
 import { StateStore } from "./state.js";
 import { ConsoleNotifier, TelegramBot } from "./telegram.js";
 import { availableStrategies, loadStrategy } from "./strategies.js";
-import { type Broker, type Candle, INTERVAL_MS, type MarketData } from "./types.js";
+import {
+  type Broker,
+  type Candle,
+  type Exchange,
+  type Instrument,
+  type Interval,
+  INTERVAL_MS,
+  type MarketData,
+} from "./types.js";
 import { YahooData } from "./yahoo.js";
+
+/** Candles saved by an earlier `backtest --save-data`, for repeat backtests without fetching. */
+class FileData implements MarketData {
+  private readonly all: Record<string, Candle[]>;
+  constructor(path: string) {
+    this.all = JSON.parse(readFileSync(path, "utf8")) as Record<string, Candle[]>;
+  }
+  async ltp(): Promise<Map<string, number>> {
+    return new Map();
+  }
+  async candles(
+    symbol: string,
+    _e: Exchange,
+    interval: Interval,
+    from: number,
+    to: number,
+  ): Promise<Candle[]> {
+    const series = this.all[`${symbol}|${interval}`];
+    if (!series) throw new Error(`no saved ${interval} candles for ${symbol}`);
+    return series.filter((c) => c.time >= from && c.time <= to);
+  }
+  async instrument(symbol: string, exchange: Exchange): Promise<Instrument> {
+    return { token: 0, symbol, exchange, tickSize: 0.05, lotSize: 1, name: symbol };
+  }
+}
 
 function flag(args: string[], name: string): string | undefined {
   const at = args.indexOf(name);
@@ -203,7 +236,10 @@ async function runBacktest(config: TraderConfig, args: string[]): Promise<void> 
     flag(args, "--symbols")
       ?.split(",")
       .map((s) => s.trim().toUpperCase()) ?? config.watchlist;
-  const { data } = await build(config);
+  const saveTo = flag(args, "--save-data");
+  const loadFrom = flag(args, "--load-data");
+  const data: MarketData = loadFrom ? new FileData(loadFrom) : (await build(config)).data;
+  const saved: Record<string, Candle[]> = {};
   const listed = flag(args, "--strategies")
     ?.split(",")
     .map((s) => s.trim())
@@ -221,16 +257,15 @@ async function runBacktest(config: TraderConfig, args: string[]): Promise<void> 
     for (const symbol of symbols) {
       process.stderr.write(`fetching ${symbol} (${interval})…\n`);
       try {
-        candles.set(
+        const series = await data.candles(
           symbol,
-          await data.candles(
-            symbol,
-            config.exchange,
-            interval,
-            istInstant(addDays(from, -7)),
-            istInstant(to, "23:59"),
-          ),
+          config.exchange,
+          interval,
+          istInstant(addDays(from, -Math.max(7, ...strategies.map((s) => s.historyDays ?? 7)))),
+          istInstant(to, "23:59"),
         );
+        candles.set(symbol, series);
+        saved[`${symbol}|${interval}`] = series;
       } catch (error) {
         process.stderr.write(`  skipped: ${(error as Error).message}\n`);
       }
@@ -250,6 +285,10 @@ async function runBacktest(config: TraderConfig, args: string[]): Promise<void> 
         }
       }
     }
+  }
+  if (saveTo) {
+    writeFileSync(saveTo, JSON.stringify(saved));
+    process.stderr.write(`saved candles to ${saveTo}\n`);
   }
   console.log(
     [

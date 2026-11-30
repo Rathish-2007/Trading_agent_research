@@ -28,6 +28,10 @@ export interface Strategy {
   readonly interval: Interval;
   /** Closed candles needed before the first judgement. */
   readonly warmup: number;
+  /** Closed candles the backtest hands to `entry` (400 when unset). */
+  readonly lookbackBars?: number;
+  /** Calendar days of candles the strategy needs to see (7 when unset). */
+  readonly historyDays?: number;
   /** Judge the latest closed candle. `candles` are closed candles, oldest first, spanning several days. */
   entry(candles: readonly Candle[]): EntrySignal | NoEntry;
   /** Manage an open trade against the latest price. */

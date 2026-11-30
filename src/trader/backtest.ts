@@ -263,7 +263,9 @@ export function backtest(
         const lastExit = Math.max(0, ...past.map((t) => t.exitTime ?? 0));
         if (lastExit && time + interval - lastExit < config.risk.reentryCooldownMin * 60_000) continue;
         if (real.close < config.risk.minPrice || real.close > config.risk.maxPrice) continue;
-        const verdict = strategy.entry(candles.slice(Math.max(0, index - 400), index + 1));
+        const verdict = strategy.entry(
+          candles.slice(Math.max(0, index - (strategy.lookbackBars ?? 400)), index + 1),
+        );
         if (verdict.action !== "buy") continue;
         // Short selling is intraday only in Indian cash equities.
         if (verdict.side === "short" && !intraday) continue;

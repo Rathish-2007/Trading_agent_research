@@ -95,6 +95,7 @@ export function backtest(
 
   // Delivery positions live across days, so these sit outside the day loop.
   const open = new Map<string, Position>();
+  const pending = new Map<string, EntrySignal & { placedAt: number }>();
   const lastSeen = new Map<string, Candle>();
 
   const close = (symbol: string, p: Position, priceInSpace: number, reason: string, at: number) => {
@@ -114,7 +115,8 @@ export function backtest(
 
   for (const date of sortedDates) {
     const dayTrades: TradeRecord[] = [];
-    const pending = new Map<string, EntrySignal & { placedAt: number }>();
+    // Intraday orders do not survive the day; delivery orders signalled at the close fill at the next open.
+    if (intraday) pending.clear();
     let realized = 0;
     let halted = false;
     const steps = new Map<number, { symbol: string; index: number; candles: readonly Candle[] }[]>();

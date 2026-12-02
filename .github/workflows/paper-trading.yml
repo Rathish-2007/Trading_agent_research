@@ -5,7 +5,7 @@
 # Repository secrets needed (Settings → Secrets and variables → Actions):
 #   TELEGRAM_BOT_TOKEN  – the bot's token from @BotFather
 #   TELEGRAM_CHAT_ID    – your chat id (the bot only obeys this chat)
-#   SWEEP_CISD_B64      – the private strategy file, base64-encoded (it is not stored in this public repo)
+#   STRATEGY_KEY        – the key that decrypts deploy/sweep-cisd.ts.enc (the private strategy is stored only encrypted)
 name: Paper trading
 
 on:
@@ -44,11 +44,11 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Install the private strategy
         env:
-          SWEEP_CISD_B64: ${{ secrets.SWEEP_CISD_B64 }}
+          STRATEGY_KEY: ${{ secrets.STRATEGY_KEY }}
         run: |
-          if [ -z "$SWEEP_CISD_B64" ]; then echo "SWEEP_CISD_B64 secret is missing"; exit 1; fi
+          if [ -z "$STRATEGY_KEY" ]; then echo "STRATEGY_KEY secret is missing"; exit 1; fi
           mkdir -p src/trader/strategies
-          echo "$SWEEP_CISD_B64" | base64 -d > src/trader/strategies/sweep-cisd.ts
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in deploy/sweep-cisd.ts.enc -out src/trader/strategies/sweep-cisd.ts -pass env:STRATEGY_KEY
       - run: npm run build
       - uses: actions/cache/restore@v4
         with:
@@ -77,10 +77,11 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Install the private strategy
         env:
-          SWEEP_CISD_B64: ${{ secrets.SWEEP_CISD_B64 }}
+          STRATEGY_KEY: ${{ secrets.STRATEGY_KEY }}
         run: |
+          if [ -z "$STRATEGY_KEY" ]; then echo "STRATEGY_KEY secret is missing"; exit 1; fi
           mkdir -p src/trader/strategies
-          echo "$SWEEP_CISD_B64" | base64 -d > src/trader/strategies/sweep-cisd.ts
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in deploy/sweep-cisd.ts.enc -out src/trader/strategies/sweep-cisd.ts -pass env:STRATEGY_KEY
       - run: npm run build
       - uses: actions/cache/restore@v4
         with:

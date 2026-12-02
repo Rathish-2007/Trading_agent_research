@@ -1,0 +1,9 @@
+{
+  "mode": "paper",
+  "strategyName": "sweep-cisd-15m-trend",
+  "data": "yahoo",
+  "capital": 20000,
+  "product": "MIS",
+  "watchlist": ["RELIANCE", "HDFCBANK", "ICICIBANK", "INFY", "TCS", "SBIN", "AXISBANK", "LT", "ITC", "BHARTIARTL"],
+  "approval": { "required": false }
+}

@@ -1,0 +1,103 @@
+# Runs the Kite trader in PAPER mode on GitHub's servers every weekday (no PC needed).
+# 08:50–12:00 IST in one job, 12:00–15:50 IST in a second (GitHub jobs are limited to 6 hours);
+# the day's state is carried between them and across days in the Actions cache.
+#
+# Repository secrets needed (Settings → Secrets and variables → Actions):
+#   TELEGRAM_BOT_TOKEN  – the bot's token from @BotFather
+#   TELEGRAM_CHAT_ID    – your chat id (the bot only obeys this chat)
+#   SWEEP_CISD_B64      – the private strategy file, base64-encoded (it is not stored in this public repo)
+name: Paper trading
+
+on:
+  schedule:
+    - cron: "20 3 * * 1-5" # 08:50 IST, Monday–Friday (GitHub may start scheduled runs a few minutes late)
+  workflow_dispatch:
+    inputs:
+      test_minutes:
+        description: "Test run: stop after this many minutes (0 = a normal trading day)"
+        default: "0"
+
+concurrency:
+  group: paper-trading
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  TRADER_CONFIG: ${{ github.workspace }}/deploy/paper-cloud.json
+  TRADER_DATA_DIR: ${{ github.workspace }}/paper-state
+  TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+  TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+
+jobs:
+  morning:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Install the private strategy
+        env:
+          SWEEP_CISD_B64: ${{ secrets.SWEEP_CISD_B64 }}
+        run: |
+          if [ -z "$SWEEP_CISD_B64" ]; then echo "SWEEP_CISD_B64 secret is missing"; exit 1; fi
+          mkdir -p src/trader/strategies
+          echo "$SWEEP_CISD_B64" | base64 -d > src/trader/strategies/sweep-cisd.ts
+      - run: npm run build
+      - uses: actions/cache/restore@v4
+        with:
+          path: paper-state
+          key: paper-state-${{ github.run_id }}-0
+          restore-keys: paper-state-
+      - name: Trade until 12:00 IST
+        run: bash deploy/run-window.sh "12:00" "${{ github.event.inputs.test_minutes || '0' }}"
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: paper-state
+          key: paper-state-${{ github.run_id }}-1
+
+  afternoon:
+    needs: morning
+    if: ${{ (github.event.inputs.test_minutes || '0') == '0' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Install the private strategy
+        env:
+          SWEEP_CISD_B64: ${{ secrets.SWEEP_CISD_B64 }}
+        run: |
+          mkdir -p src/trader/strategies
+          echo "$SWEEP_CISD_B64" | base64 -d > src/trader/strategies/sweep-cisd.ts
+      - run: npm run build
+      - uses: actions/cache/restore@v4
+        with:
+          path: paper-state
+          key: paper-state-${{ github.run_id }}-1
+          restore-keys: paper-state-
+      - name: Trade until 15:50 IST (square-off 15:10, report 15:40)
+        run: bash deploy/run-window.sh "15:50" "0"
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: paper-state
+          key: paper-state-${{ github.run_id }}-2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paper-report-${{ github.run_id }}
+          path: paper-state/reports/
+          if-no-files-found: ignore
+          retention-days: 90

@@ -69,7 +69,7 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in deploy/sweep-cisd.ts.enc -out src/trader/strategies/sweep-cisd.ts -pass env:STRATEGY_KEY
       - if: steps.window.outputs.go == 'yes'
         run: npm run build
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         if: steps.window.outputs.go == 'yes'
         with:
           path: paper-state
@@ -78,7 +78,7 @@ jobs:
       - name: Trade until 15:50 IST (at most 5h45m in this run)
         if: steps.window.outputs.go == 'yes'
         run: bash deploy/run-window.sh "15:50" "${{ github.event.inputs.test_minutes || '0' }}" 345
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: always() && steps.window.outputs.go == 'yes'
         with:
           path: paper-state

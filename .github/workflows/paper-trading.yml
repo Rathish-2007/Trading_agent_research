@@ -50,7 +50,7 @@ jobs:
           if [ "${{ github.event.inputs.test_minutes || '0' }}" != "0" ]; then echo "go=yes" >> "$GITHUB_OUTPUT";
           elif [ "$dow" -ge 6 ] || [ "$now" -ge "$end" ]; then echo "Market day over (IST $(TZ=Asia/Kolkata date +%H:%M)); nothing to do."; echo "go=no" >> "$GITHUB_OUTPUT";
           else echo "go=yes" >> "$GITHUB_OUTPUT"; fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.window.outputs.go == 'yes'
       - uses: actions/setup-node@v4
         if: steps.window.outputs.go == 'yes'

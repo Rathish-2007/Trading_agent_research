@@ -1,6 +1,10 @@
 # Runs the Kite trader in PAPER mode on GitHub's servers every weekday (no PC needed).
-# 08:50–12:00 IST in one job, 12:00–15:50 IST in a second (GitHub jobs are limited to 6 hours);
-# the day's state is carried between them and across days in the Actions cache.
+#
+# GitHub's scheduler can start runs late or skip them, so the workflow is triggered every 30 minutes
+# from 08:30 to 15:00 IST. Runs share one concurrency group: while one trades, the next trigger waits
+# in line and takes over when it ends (each run stops by 15:50 IST, or after 5h45m, GitHub's job limit
+# being 6 hours). A trigger that finds the market day over exits at once. State (the day's trades, the
+# paper account, phone settings) is carried from run to run in the Actions cache.
 #
 # Repository secrets needed (Settings → Secrets and variables → Actions):
 #   TELEGRAM_BOT_TOKEN  – the bot's token from @BotFather
@@ -10,11 +14,12 @@ name: Paper trading
 
 on:
   schedule:
-    - cron: "20 3 * * 1-5" # 08:50 IST, Monday–Friday (GitHub may start scheduled runs a few minutes late)
+    # Every 30 minutes, 03:00–09:30 UTC = 08:30–15:00 IST, Monday–Friday.
+    - cron: "0,30 3-9 * * 1-5"
   workflow_dispatch:
     inputs:
       test_minutes:
-        description: "Test run: stop after this many minutes (0 = a normal trading day)"
+        description: "Test run: stop after this many minutes (0 = trade until 15:50 IST)"
         default: "0"
 
 concurrency:
@@ -32,71 +37,54 @@ env:
   TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
 
 jobs:
-  morning:
+  trade:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 355
     steps:
+      - name: Is there market time left today?
+        id: window
+        run: |
+          now=$(date +%s)
+          end=$(TZ=Asia/Kolkata date -d "today 15:50" +%s)
+          dow=$(TZ=Asia/Kolkata date +%u)
+          if [ "${{ github.event.inputs.test_minutes || '0' }}" != "0" ]; then echo "go=yes" >> "$GITHUB_OUTPUT";
+          elif [ "$dow" -ge 6 ] || [ "$now" -ge "$end" ]; then echo "Market day over (IST $(TZ=Asia/Kolkata date +%H:%M)); nothing to do."; echo "go=no" >> "$GITHUB_OUTPUT";
+          else echo "go=yes" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v4
+        if: steps.window.outputs.go == 'yes'
       - uses: actions/setup-node@v4
+        if: steps.window.outputs.go == 'yes'
         with:
           node-version: 22
           cache: npm
-      - run: npm ci --no-audit --no-fund
+      - if: steps.window.outputs.go == 'yes'
+        run: npm ci --no-audit --no-fund
       - name: Install the private strategy
+        if: steps.window.outputs.go == 'yes'
         env:
           STRATEGY_KEY: ${{ secrets.STRATEGY_KEY }}
         run: |
           if [ -z "$STRATEGY_KEY" ]; then echo "STRATEGY_KEY secret is missing"; exit 1; fi
           mkdir -p src/trader/strategies
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in deploy/sweep-cisd.ts.enc -out src/trader/strategies/sweep-cisd.ts -pass env:STRATEGY_KEY
-      - run: npm run build
+      - if: steps.window.outputs.go == 'yes'
+        run: npm run build
       - uses: actions/cache/restore@v4
+        if: steps.window.outputs.go == 'yes'
         with:
           path: paper-state
-          key: paper-state-${{ github.run_id }}-0
+          key: paper-state-${{ github.run_id }}
           restore-keys: paper-state-
-      - name: Trade until 12:00 IST
-        run: bash deploy/run-window.sh "12:00" "${{ github.event.inputs.test_minutes || '0' }}"
+      - name: Trade until 15:50 IST (at most 5h45m in this run)
+        if: steps.window.outputs.go == 'yes'
+        run: bash deploy/run-window.sh "15:50" "${{ github.event.inputs.test_minutes || '0' }}" 345
       - uses: actions/cache/save@v4
-        if: always()
+        if: always() && steps.window.outputs.go == 'yes'
         with:
           path: paper-state
-          key: paper-state-${{ github.run_id }}-1
-
-  afternoon:
-    needs: morning
-    if: ${{ (github.event.inputs.test_minutes || '0') == '0' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 300
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci --no-audit --no-fund
-      - name: Install the private strategy
-        env:
-          STRATEGY_KEY: ${{ secrets.STRATEGY_KEY }}
-        run: |
-          if [ -z "$STRATEGY_KEY" ]; then echo "STRATEGY_KEY secret is missing"; exit 1; fi
-          mkdir -p src/trader/strategies
-          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in deploy/sweep-cisd.ts.enc -out src/trader/strategies/sweep-cisd.ts -pass env:STRATEGY_KEY
-      - run: npm run build
-      - uses: actions/cache/restore@v4
-        with:
-          path: paper-state
-          key: paper-state-${{ github.run_id }}-1
-          restore-keys: paper-state-
-      - name: Trade until 15:50 IST (square-off 15:10, report 15:40)
-        run: bash deploy/run-window.sh "15:50" "0"
-      - uses: actions/cache/save@v4
-        if: always()
-        with:
-          path: paper-state
-          key: paper-state-${{ github.run_id }}-2
+          key: paper-state-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.window.outputs.go == 'yes'
         with:
           name: paper-report-${{ github.run_id }}
           path: paper-state/reports/

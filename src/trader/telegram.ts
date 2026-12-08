@@ -215,7 +215,7 @@ export async function runCommand(
       return engine.setWatchlist(engine.watchlist().filter((s) => !drop.has(s)));
     }
     case "/report":
-      await engine.sendReport();
+      await engine.sendReport(false);
       return "Report sent.";
     case "/login":
       return engine.loginHelp();

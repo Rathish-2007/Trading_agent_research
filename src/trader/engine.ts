@@ -860,7 +860,8 @@ export class TraderEngine {
     return lines.filter(Boolean).join("\n");
   }
 
-  async sendReport(): Promise<string> {
+  /** Send the day's report. An on-demand report (from /report) does not replace the end-of-day one. */
+  async sendReport(endOfDay = true): Promise<string> {
     let commentary = "";
     if (this.research && this.config.ai.enabled && this.day.trades.length) {
       try {
@@ -870,7 +871,7 @@ export class TraderEngine {
       }
     }
     const report = await this.reporter(this.day, this.config, commentary);
-    this.day.reportSent = true;
+    if (endOfDay) this.day.reportSent = true;
     this.save();
     await this.notifier.send(report.text);
     await this.notifier.sendFile(report.pdf ?? report.markdown, `Trading report ${this.day.date}`);

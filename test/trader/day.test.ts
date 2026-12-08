@@ -152,6 +152,8 @@ describe("a trading day", () => {
     expect(await runCommand("/add SBIN", engine)).toContain("SBIN");
     expect(await runCommand("/remove TCS", engine)).not.toContain("TCS");
     expect(await runCommand("/status", engine)).toContain("PAPER");
+    expect(await runCommand("/report", engine)).toContain("Report sent");
+    expect(engine.state.reportSent).toBe(false); // an early /report keeps the end-of-day report
     expect(await runCommand("/stop", engine)).toContain("Stopped");
     expect(engine.state.halted).toBe("stopped from Telegram");
   });

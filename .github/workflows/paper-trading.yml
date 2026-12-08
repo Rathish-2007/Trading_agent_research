@@ -83,7 +83,7 @@ jobs:
         with:
           path: paper-state
           key: paper-state-${{ github.run_id }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && steps.window.outputs.go == 'yes'
         with:
           name: paper-report-${{ github.run_id }}

@@ -52,7 +52,7 @@ jobs:
           else echo "go=yes" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v4
         if: steps.window.outputs.go == 'yes'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: steps.window.outputs.go == 'yes'
         with:
           node-version: 22

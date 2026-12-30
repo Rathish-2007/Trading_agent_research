@@ -8,10 +8,13 @@ import { chargesOf } from "../dist/trader/report.js";
 import { availableStrategies } from "../dist/trader/strategies.js";
 import { YahooData } from "../dist/trader/yahoo.js";
 
+// Usage: run.mjs facts | daily | intraday <shard> <shards>
+const [part = "facts", shard = "0", shards = "1"] = process.argv.slice(2);
 const h = (t) => console.log(`\n=== ${t}`);
 const pct = (x) => `${(100 * x).toFixed(1)}%`;
 const config = loadConfig("deploy/paper-cloud.json");
 
+if (part === "facts") {
 // 1. What the paper bot has actually done ---------------------------------------------------------------
 h("PAPER DAYS");
 const daysDir = "paper-state/days";
@@ -25,8 +28,7 @@ if (existsSync(daysDir)) {
   }
 } else console.log("no saved state");
 
-// 2. How late is the free price feed? ---------------------------------------------------------------------
-h("FEED DELAY");
+}
 const UA = { headers: { "User-Agent": "Mozilla/5.0 (tradingagents-trader)" } };
 const chart = async (sym, q) => {
   for (let i = 0; i < 3; i++) {
@@ -36,12 +38,15 @@ const chart = async (sym, q) => {
   }
   throw new Error(`no data for ${sym}`);
 };
-for (const s of ["RELIANCE.NS", "INFY.NS", "SBIN.NS"]) {
+// 2. How late is the free price feed? -----------------------------------------------------------------
+if (part === "facts") h("FEED DELAY");
+for (const s of part !== "facts" ? [] : ["RELIANCE.NS", "INFY.NS", "SBIN.NS"]) {
   const r = await chart(s, "interval=1m&range=1d");
   const now = Date.now();
   console.log(`${s} now=${istClock(now)} quote age=${Math.round(now / 1000 - r.meta.regularMarketTime)}s last 1m candle=${istClock((r.timestamp ?? [0]).at(-1) * 1000)}`);
 }
 
+if (part === "intraday") {
 // 3. The intraday strategies installed, on the last ~50 days ------------------------------------------------
 h("INTRADAY, 50 days, split in halves");
 const data = new YahooData();
@@ -68,7 +73,8 @@ for (const k of Object.keys(free.charges)) free.charges[k] = 0;
 const longOnly = (s) => ({ ...s, entry: (c) => { const v = s.entry(c); return v.side === "short" ? { action: "none", reasons: [] } : v; }, exit: s.exit.bind(s) });
 const net = (r, a, b) => r.trades.filter((t) => istDate(t.entryTime) >= a && istDate(t.entryTime) < b);
 console.log("strategy | side | trades | win% | PF | net% | net% 1st half | net% 2nd half | return% with zero costs");
-for (const [name, make] of await availableStrategies()) {
+for (const [at, [name, make]] of [...(await availableStrategies())].entries()) {
+  if (at % Number(shards) !== Number(shard)) continue;
   const s = make(config.strategy);
   let candles;
   try { candles = await load(s.interval); } catch { continue; }
@@ -80,6 +86,9 @@ for (const [name, make] of await availableStrategies()) {
   }
 }
 
+}
+
+if (part === "daily") {
 // 4. Slow strategies on daily candles, chosen before looking at any result ---------------------------------
 h("DAILY, delivery, after charges");
 const U = "RELIANCE HDFCBANK ICICIBANK INFY TCS SBIN AXISBANK LT ITC BHARTIARTL HINDUNILVR KOTAKBANK MARUTI SUNPHARMA TITAN ASIANPAINT BAJFINANCE HCLTECH WIPRO ULTRACEMCO NTPC POWERGRID ONGC COALINDIA TATASTEEL JSWSTEEL HINDALCO GRASIM CIPLA DRREDDY TECHM HEROMOTOCO EICHERMOT BRITANNIA NESTLEIND BPCL INDUSINDBK VEDL GAIL YESBANK IDEA ZEEL PNB BHEL SAIL".split(" ");
@@ -89,7 +98,7 @@ const get = async (sym) => {
   const c = r.indicators.quote[0].close, a = r.indicators.adjclose?.[0]?.adjclose ?? c;
   return new Map(r.timestamp.map((t, i) => [istDate(t * 1000), a[i]]).filter(([, v]) => v > 0));
 };
-for (const s of U) { try { series.set(s, await get(`${s}.NS`)); } catch (e) { console.log(e.message); } }
+await Promise.all([0, 1, 2, 3, 4].map(async (k) => { for (const s of U.filter((_, i) => i % 5 === k)) { try { series.set(s, await get(`${s}.NS`)); } catch (e) { console.log(e.message); } } }));
 const nifty = await get("^NSEI");
 const dates = [...nifty.keys()].sort();
 const P = new Map([...series].map(([s, m]) => { let l = null; return [s, dates.map((d) => (l = m.get(d) ?? l))]; }));
@@ -151,3 +160,4 @@ const tests = {
 for (const cap of [20000, 100000]) for (const [name, [f, n]] of Object.entries(tests)) console.log(`Rs ${cap} | ${name} | ${simulate(f, cap, n)}`);
 const idx = (a, b) => { const k = dates.map((d, i) => (d >= a && d < b ? i : -1)).filter((i) => i >= 0); return pct((I[k.at(-1)] / I[k[0]]) ** (252 / k.length) - 1); };
 console.log(`Nifty 50 price only: 2010-2019 ${idx("2010", "2020")}/yr, 2020-2026 ${idx("2020", "2030")}/yr`);
+}

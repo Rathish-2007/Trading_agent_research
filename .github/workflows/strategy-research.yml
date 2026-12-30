@@ -11,8 +11,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: strategy-research
+  cancel-in-progress: true
+
 jobs:
   research:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [facts, daily, intraday]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -34,4 +42,8 @@ jobs:
           path: paper-state
           key: paper-state-research
           restore-keys: paper-state-
-      - run: node research/run.mjs
+      - run: |
+          if [ "${{ matrix.part }}" = intraday ]; then
+            for i in 0 1 2 3; do node research/run.mjs intraday $i 4 > out$i.txt 2>&1 & done
+            wait; cat out?.txt
+          else node research/run.mjs ${{ matrix.part }}; fi

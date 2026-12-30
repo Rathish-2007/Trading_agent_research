@@ -1,0 +1,58 @@
+# Keeps the momentum paper account up to date after each market day. Simulated money only: it has no
+# broker keys and places no orders.
+#
+# GitHub often starts scheduled runs late or skips them, so it is asked several times each evening. A run
+# that finds the day already done changes nothing, and a missed day is caught up on the next run.
+# The account is kept on the paper-momentum branch (its README shows holdings and trades).
+name: Momentum paper account
+
+on:
+  schedule:
+    # 17:15, 19:45, 21:15 and 22:45 IST, Monday-Friday, and 08:15 IST the morning after.
+    - cron: "45 11 * * 1-5"
+    - cron: "15 14 * * 1-5"
+    - cron: "45 15 * * 1-5"
+    - cron: "15 17 * * 1-5"
+    - cron: "45 2 * * 2-6"
+  workflow_dispatch:
+
+concurrency:
+  group: momentum-paper
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Open the saved account
+        run: |
+          if git ls-remote --exit-code --heads origin paper-momentum > /dev/null; then
+            git fetch --depth 1 origin paper-momentum
+            git worktree add -B paper-momentum ../account FETCH_HEAD
+          else
+            git worktree add --orphan -b paper-momentum ../account
+          fi
+      - name: Update the paper account
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: node dist/trader/momentum-main.js run ../account
+      - name: Save the account
+        if: always()
+        working-directory: ../account
+        run: |
+          git add -A
+          git diff --cached --quiet && exit 0
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Paper account update"
+          git push origin paper-momentum

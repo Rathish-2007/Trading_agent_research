@@ -114,7 +114,16 @@ const simulate = (target, capital, n) => {
     // Weights decided on yesterday's close earn today's move.
     let r = 0; for (const [s, x] of w) { const p = P.get(s); if (p[i - 1] && p[i]) r += x * (p[i] / p[i - 1] - 1); }
     eq *= 1 + r;
-    const next = target(i, w);
+    // Holdings drift with their prices; they are not topped up or trimmed for free.
+    w = new Map([...w].map(([s, x]) => { const p = P.get(s); return [s, (x * (p[i] / p[i - 1])) / (1 + r)]; }));
+    const want = target(i, w);
+    let next = null;
+    if (want) {
+      const kept = [...w].filter(([s]) => want.has(s));
+      const fresh = [...want.keys()].filter((s) => !w.has(s));
+      const spare = Math.max(0, 1 - kept.reduce((a, [, x]) => a + x, 0));
+      next = new Map([...kept, ...fresh.map((s) => [s, Math.min(1 / n, spare / fresh.length)])]);
+    }
     let cost = 0;
     if (next) {
       for (const s of new Set([...w.keys(), ...next.keys()])) {
@@ -151,7 +160,7 @@ const slots = (n, enter, exit, rank) => (i, w) => {
 };
 const rsi2 = (p, i) => { let g = 0, l = 0; for (const j of [i - 1, i]) { const d = p[j] - p[j - 1]; d > 0 ? (g += d) : (l -= d); } return l === 0 ? 100 : 100 - 100 / (1 + g / l); };
 const tests = {
-  "hold all stocks equally (benchmark)": [(i) => (monthEnd(i) && dates[i].slice(5, 7) === "12") || i === 260 ? eqw(syms.filter((s) => P.get(s)[i])) : null, 45],
+  "buy all stocks in 2010 and never touch them (benchmark)": [(i) => i === 260 ? eqw(syms.filter((s) => P.get(s)[i])) : null, 45],
   "monthly momentum, top 5": [momentum(5, false), 5],
   "monthly momentum, top 5, cash when Nifty < 200-day": [momentum(5, true), 5],
   "dip buying RSI(2)<10 above 200-day": [slots(5, (p, i) => p[i] > ma(p, i, 200) && rsi2(p, i) < 10, (p, i) => p[i] > ma(p, i, 5), rsi2), 5],

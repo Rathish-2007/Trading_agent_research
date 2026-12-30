@@ -1,0 +1,28 @@
+name: Momentum check (temporary)
+on:
+  push:
+    branches: [claude/momentum-paper]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cmd: ["replay 2019-01-01", "replay 2011-01-01", "run /tmp/account", "today"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund && npm run build
+      - run: |
+          echo "=== ${{ matrix.cmd }}"
+          if [ "${{ matrix.cmd }}" = today ]; then
+            node --input-type=module -e '
+              import { FreeMarket } from "./dist/trader/momentum-data.js";
+              const m = await FreeMarket.open("2025-08-01", []);
+              const d = m.calendar.at(-1); const u = await m.universe(d); const p = await m.prices(u ?? []);
+              console.log(d, u?.length, "priced", p.size, "missing", (u ?? []).filter((s) => !p.has(s)).join(" "), "first", u?.slice(0, 8).join(" "));'
+          else node dist/trader/momentum-main.js ${{ matrix.cmd }}; fi

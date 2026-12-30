@@ -131,22 +131,24 @@ describe("momentum paper account", () => {
     expect(sideCharges("BUY", 5000, rates) + sideCharges("SELL", 5500, rates)).toBeCloseTo(trip, 1);
   });
 
-  test("a stretch of unadjusted prices is repaired without inventing a split", () => {
-    const close = [100, 101, 1020, 1010, 102, 103];
-    const s = parseChart({
-      chart: {
-        result: [
-          {
-            timestamp: close.map((_, i) => Date.parse(`2027-01-0${i + 4}T03:45:00Z`) / 1000),
-            indicators: { quote: [{ open: close, close }] },
-          },
-        ],
-      },
-    });
-    expect(s?.splits).toEqual([]);
-    expect([...(s?.bars.values() ?? [])].map((b) => Math.round(b.close))).toEqual([
-      100, 101, 102, 101, 102, 103,
-    ]);
+  test("a stretch of days on the wrong scale is repaired without inventing a split", () => {
+    const repaired = (close: number[]) => {
+      const s = parseChart({
+        chart: {
+          result: [
+            {
+              timestamp: close.map((_, i) => Date.parse(`2027-01-0${i + 4}T03:45:00Z`) / 1000),
+              indicators: { quote: [{ open: close, close }] },
+            },
+          ],
+        },
+      });
+      expect(s?.splits).toEqual([]);
+      return [...(s?.bars.values() ?? [])].map((b) => Math.round(b.close));
+    };
+    expect(repaired([100, 101, 1020, 1010, 102, 103])).toEqual([100, 101, 102, 101, 102, 103]);
+    // As Yahoo shows NIFTYBEES around its December 2019 split.
+    expect(repaired([128.6, 129.3, 13.02, 13.03, 129.9, 129.4])).toEqual([129, 129, 130, 130, 130, 129]);
   });
 
   test("a split Yahoo missed is repaired", () => {

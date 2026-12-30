@@ -83,7 +83,7 @@ export function parseChart(body: Chart): Series | null {
 
 /**
  * Mend two faults in Yahoo's adjusted prices, both seen as a fall of over 70% overnight:
- * - a stretch of unadjusted days (the price jumps up, then back down): scale just that stretch;
+ * - a stretch of days on the wrong scale (down then back up, or up then back down): scale just those;
  * - a split Yahoo missed: scale everything before it and record the split.
  */
 function repair(list: Bar[], splits: Series["splits"]): void {
@@ -98,12 +98,18 @@ function repair(list: Bar[], splits: Series["splits"]): void {
     const [a, b] = [list[i - 1] as Bar, list[i] as Bar];
     const fall = a.close / b.close;
     if (fall < 1 / 0.3) continue;
-    let up = i - 1;
-    while (up > 0) {
-      const rise = (list[up] as Bar).close / (list[up - 1] as Bar).close;
-      if (rise > fall / 1.5 && rise < fall * 1.5) break;
-      up--;
+    const undone = (at: number) => {
+      const rise = (list[at] as Bar).close / (list[at - 1] as Bar).close;
+      return rise > fall / 1.5 && rise < fall * 1.5;
+    };
+    let back = i + 1;
+    while (back < list.length && back <= i + 30 && !undone(back)) back++;
+    if (back < list.length && back <= i + 30) {
+      scale(i, back, 1 / Math.round(fall));
+      continue;
     }
+    let up = i - 1;
+    while (up > 0 && !undone(up)) up--;
     if (up > 0) {
       scale(up, i, Math.round(fall));
       continue;

@@ -93,6 +93,24 @@ describe("a trading day", () => {
     expect(inbox.messages.some((m) => m.startsWith("📊 End of day"))).toBe(true);
   });
 
+  test("a day with no signal still gets a report; a day with no candles does not", async () => {
+    const quiet = setup();
+    quiet.market.series.set("DEMO", [...priorDay(), ...setupCandles().slice(0, 3)]);
+    await quiet.engine.tick();
+    expect(quiet.engine.state.trades).toHaveLength(0);
+    quiet.at("15:41");
+    await quiet.engine.tick();
+    expect(quiet.engine.state.reportSent).toBe(true);
+    expect(quiet.inbox.messages.some((m) => m.includes("no buy signal"))).toBe(true);
+
+    const holiday = setup();
+    holiday.market.series.set("DEMO", priorDay());
+    await holiday.engine.tick();
+    holiday.at("15:41");
+    await holiday.engine.tick();
+    expect(holiday.engine.state.reportSent).toBe(false);
+  });
+
   test("the exchange stop protects the trade and blocks re-entry", async () => {
     const { engine, market, at } = setup();
     await engine.tick();

@@ -159,7 +159,7 @@ export class TraderEngine {
     if (
       minute >= minutesOf(s.report) &&
       !this.day.reportSent &&
-      this.day.trades.length + this.day.events.length > 0
+      (this.day.scans !== undefined || this.day.trades.length + this.day.events.length > 0)
     ) {
       await this.sendReport();
     }
@@ -544,6 +544,7 @@ export class TraderEngine {
     const avoid = new Set(this.day.research?.avoid ?? []);
     const prefer = new Set(this.day.research?.prefer ?? []);
     const found: { symbol: string; signal: EntrySignal }[] = [];
+    let sawToday = false;
     for (const symbol of symbols) {
       let candles: Candle[];
       try {
@@ -553,12 +554,19 @@ export class TraderEngine {
         log(this.day, "error", `${symbol}: candles unavailable (${(error as Error).message})`, now);
         continue;
       }
+      const latest = candles.at(-1);
+      if (latest && istDate(latest.time) === this.day.date) sawToday = true;
       if (open.includes(symbol) || avoid.has(symbol)) continue;
       const verdict = this.strategy.entry(candles);
       if (verdict.action === "buy") {
         if (prefer.has(symbol)) verdict.score = Math.min(100, verdict.score + 10);
         found.push({ symbol, signal: verdict });
       }
+    }
+    // On an unlisted holiday there are no candles for today, so nothing counts as a scan.
+    if (sawToday) {
+      const scans = this.day.scans;
+      this.day.scans = { count: (scans?.count ?? 0) + 1, first: scans?.first ?? now, last: now };
     }
     found.sort((a, b) => b.signal.score - a.signal.score);
     for (const { symbol, signal } of found) await this.consider(symbol, signal, now);

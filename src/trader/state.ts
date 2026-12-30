@@ -76,6 +76,8 @@ export type DayState = {
   reportSent: boolean;
   loginPrompted: boolean;
   squaredOff: boolean;
+  /** Scans of the watchlist that saw today's candles: how many, and when (epoch ms). */
+  scans?: { count: number; first: number; last: number };
 };
 
 export type Control = {

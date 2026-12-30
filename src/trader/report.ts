@@ -89,6 +89,7 @@ export function markdownReport(day: DayState, config: TraderConfig, commentary =
   if (s.worst && s.trades.length > 1)
     lines.push(`| Worst trade | ${s.worst.symbol} ${rupees(s.worst.pnl ?? 0)} |`);
   if (day.halted) lines.push(`| Halted | ${day.halted} |`);
+  if (day.scans) lines.push(`| Market watched | ${scansText(day.scans)} |`);
 
   lines.push("", "## Trades", "");
   if (!s.trades.length) lines.push("No trades were closed today.");
@@ -148,6 +149,10 @@ export function markdownReport(day: DayState, config: TraderConfig, commentary =
   return lines.join("\n");
 }
 
+function scansText(scans: NonNullable<DayState["scans"]>): string {
+  return `${scans.count} scan${scans.count === 1 ? "" : "s"}, ${istClock(scans.first)}–${istClock(scans.last)}`;
+}
+
 /** A short version for the Telegram message. */
 export function textReport(day: DayState, config: TraderConfig): string {
   const s = summarizeDay(day, config);
@@ -160,6 +165,10 @@ export function textReport(day: DayState, config: TraderConfig): string {
     lines.push(
       `• ${t.symbol} ${t.quantity} · ₹${t.entryPrice}→₹${t.exitPrice} · ${t.exitReason} · ₹${t.pnl}`,
     );
+  if (day.scans) {
+    const signals = day.trades.length || day.events.some((e) => e.kind === "signal");
+    lines.push(`Watched: ${scansText(day.scans)}${signals ? "" : "; no buy signal"}`);
+  }
   if (day.halted) lines.push(`🛑 ${day.halted}`);
   return lines.join("\n");
 }

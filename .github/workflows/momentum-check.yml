@@ -7,22 +7,13 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        cmd: ["replay 2019-01-01", "replay 2011-01-01", "replay 2023-01-01"]
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
-      - run: npm ci --no-audit --no-fund && npm run build
       - run: |
-          echo "=== ${{ matrix.cmd }}"
-          if [ "${{ matrix.cmd }}" = today ]; then
-            node --input-type=module -e '
-              import { FreeMarket } from "./dist/trader/momentum-data.js";
-              const m = await FreeMarket.open("2025-08-01", []);
-              const d = m.calendar.at(-1); const u = await m.universe(d); const p = await m.prices(u ?? []);
-              console.log(d, u?.length, "priced", p.size, "missing", (u ?? []).filter((s) => !p.has(s)).join(" "), "first", u?.slice(0, 8).join(" "));'
-          else node dist/trader/momentum-main.js ${{ matrix.cmd }}; fi
+          echo "=== raw"
+          curl -s -A "Mozilla/5.0" "https://query1.finance.yahoo.com/v8/finance/chart/NIFTYBEES.NS?interval=1d&events=div%2Csplits&period1=1514764800&period2=$(date +%s)" > a.json
+          node -e '
+            const r=JSON.parse(require("fs").readFileSync("a.json")).chart.result[0]; console.log(JSON.stringify(r.events));
+            const q=r.indicators.quote[0],a=r.indicators.adjclose[0].adjclose; let p=0;
+            r.timestamp.forEach((t,i)=>{const c=q.close[i]; if(c&&p&&(c/p>1.5||c/p<.67)) for(let j=i-2;j<=i+1;j++) console.log(new Date(r.timestamp[j]*1000).toISOString(),q.open[j],q.close[j],a[j]); if(c)p=c;});
+            console.log("first",q.close[0],"last",q.close.at(-1));'

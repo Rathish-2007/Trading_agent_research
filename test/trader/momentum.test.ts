@@ -131,6 +131,24 @@ describe("momentum paper account", () => {
     expect(sideCharges("BUY", 5000, rates) + sideCharges("SELL", 5500, rates)).toBeCloseTo(trip, 1);
   });
 
+  test("a stretch of unadjusted prices is repaired without inventing a split", () => {
+    const close = [100, 101, 1020, 1010, 102, 103];
+    const s = parseChart({
+      chart: {
+        result: [
+          {
+            timestamp: close.map((_, i) => Date.parse(`2027-01-0${i + 4}T03:45:00Z`) / 1000),
+            indicators: { quote: [{ open: close, close }] },
+          },
+        ],
+      },
+    });
+    expect(s?.splits).toEqual([]);
+    expect([...(s?.bars.values() ?? [])].map((b) => Math.round(b.close))).toEqual([
+      100, 101, 102, 101, 102, 103,
+    ]);
+  });
+
   test("a split Yahoo missed is repaired", () => {
     const at = (d: string) => Date.parse(`${d}T03:45:00Z`) / 1000;
     const s = parseChart({

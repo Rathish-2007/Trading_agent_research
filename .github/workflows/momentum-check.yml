@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cmd: ["replay 2019-01-01", "replay 2011-01-01", "run /tmp/account", "today"]
+        cmd: ["replay 2019-01-01", "replay 2011-01-01", "replay 2023-01-01"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

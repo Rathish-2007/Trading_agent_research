@@ -88,6 +88,18 @@ async function replay(from: string): Promise<void> {
     "Nifty ETF",
     history.map((h) => h.benchmark),
   );
+  const ends = new Map(history.map((h) => [h.date.slice(0, 4), h]));
+  let previous = { value: CAPITAL, benchmark: CAPITAL };
+  for (const [year, h] of ends) {
+    const change = (now: number, then: number) => `${((now / then - 1) * 100).toFixed(0)}%`;
+    console.log(
+      `${year}: ${change(h.value, previous.value)} vs Nifty ${change(h.benchmark, previous.benchmark)}`,
+    );
+    previous = h;
+  }
+  const sales = account.trades.filter((t) => t.pnl !== undefined);
+  sales.sort((a, b) => (b.pnl as number) - (a.pnl as number));
+  for (const t of sales.slice(0, 6)) console.log(`best: ${t.date} ${t.symbol} ×${t.quantity} ₹${t.pnl}`);
   const charges = account.trades.reduce((sum, t) => sum + t.charges, 0);
   console.log(
     `Charges ₹${charges.toFixed(0)}; cash now ₹${account.cash}; holdings ${account.holdings.length}`,

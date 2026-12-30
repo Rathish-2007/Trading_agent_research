@@ -70,19 +70,7 @@ export function parseChart(body: Chart): Series | null {
   const splits = Object.values(r.events?.splits ?? {})
     .filter((s) => s.numerator > 0 && s.denominator > 0)
     .map((s) => ({ date: istDate(s.date * 1000), ratio: s.numerator / s.denominator }));
-  // Yahoo sometimes misses a split: the price falls by over 70% overnight. Adjust the earlier prices.
-  for (let i = 1; i < list.length; i++) {
-    const [a, b] = [list[i - 1] as Bar, list[i] as Bar];
-    if (b.close / a.close >= 0.3) continue;
-    const ratio = Math.round(a.close / b.open);
-    for (const bar of list.slice(0, i)) {
-      bar.open /= ratio;
-      bar.close /= ratio;
-      bar.adj /= ratio;
-    }
-    const known = splits.some((s) => Math.abs(Date.parse(s.date) - Date.parse(b.date)) < 5 * 86_400_000);
-    if (!known) splits.push({ date: b.date, ratio });
-  }
+  repair(list, splits);
   return {
     bars: new Map(list.map((b) => [b.date, b])),
     splits,
@@ -91,6 +79,40 @@ export function parseChart(body: Chart): Series | null {
       amount: d.amount,
     })),
   };
+}
+
+/**
+ * Mend two faults in Yahoo's adjusted prices, both seen as a fall of over 70% overnight:
+ * - a stretch of unadjusted days (the price jumps up, then back down): scale just that stretch;
+ * - a split Yahoo missed: scale everything before it and record the split.
+ */
+function repair(list: Bar[], splits: Series["splits"]): void {
+  const scale = (from: number, to: number, by: number) => {
+    for (const bar of list.slice(from, to)) {
+      bar.open /= by;
+      bar.close /= by;
+      bar.adj /= by;
+    }
+  };
+  for (let i = 1; i < list.length; i++) {
+    const [a, b] = [list[i - 1] as Bar, list[i] as Bar];
+    const fall = a.close / b.close;
+    if (fall < 1 / 0.3) continue;
+    let up = i - 1;
+    while (up > 0) {
+      const rise = (list[up] as Bar).close / (list[up - 1] as Bar).close;
+      if (rise > fall / 1.5 && rise < fall * 1.5) break;
+      up--;
+    }
+    if (up > 0) {
+      scale(up, i, Math.round(fall));
+      continue;
+    }
+    const ratio = Math.round(a.close / b.open);
+    scale(0, i, ratio);
+    const known = splits.some((s) => Math.abs(Date.parse(s.date) - Date.parse(b.date)) < 5 * 86_400_000);
+    if (!known) splits.push({ date: b.date, ratio });
+  }
 }
 
 async function series(symbol: string, from: string): Promise<Series | null> {
@@ -163,6 +185,7 @@ export class FreeMarket implements Market {
       .slice(0, at)
       .filter((d, i) => d.slice(0, 7) !== (this.calendar[i + 1] as string).slice(0, 7))
       .slice(-2);
+    await Promise.all([...ends, date].map((d) => this.traded(d)));
     const files: Map<string, number>[] = [];
     for (const d of [...ends, date]) {
       const before = this.calendar[this.calendar.indexOf(d) - 1];

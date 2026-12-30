@@ -4,6 +4,10 @@ name: Strategy research
 
 on:
   workflow_dispatch:
+    inputs:
+      parts:
+        description: 'Parts to run, e.g. ["facts","daily","intraday","slow"]'
+        default: '["slow"]'
   push:
     branches: [claude/strategy-research]
     paths: ["research/**", ".github/workflows/strategy-research.yml"]
@@ -16,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [facts, daily, intraday]
+        part: ${{ fromJSON(inputs.parts || '["slow"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -42,4 +46,5 @@ jobs:
           if [ "${{ matrix.part }}" = intraday ]; then
             for i in 0 1 2 3; do node research/run.mjs intraday $i 4 > out$i.txt 2>&1 & done
             wait; cat out?.txt
+          elif [ "${{ matrix.part }}" = slow ]; then node research/slow.mjs
           else node research/run.mjs ${{ matrix.part }}; fi

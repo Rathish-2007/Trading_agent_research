@@ -46,6 +46,7 @@ const isMonthEnd = new Set(monthEnds);
 
 // The most traded stocks at each month end, from NSE's daily file for that date (includes stocks since delisted).
 const MON = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split(" ");
+const price = new Map(); // month-end index -> Map(symbol -> actual share price that day)
 const value = new Map(); // month-end index -> Map(symbol -> traded value)
 await pool(monthEnds, 6, async (i) => {
   for (const d of [dates[i], dates[i - 1]]) {
@@ -62,7 +63,8 @@ await pool(monthEnds, 6, async (i) => {
       const { stdout } = await run("unzip", ["-p", file], { maxBuffer: 64e6 });
       const [head, ...rows] = stdout.trim().split("\n").map((l) => l.split(",").map((c) => c.trim()));
       const at = (n) => head.indexOf(n);
-      const [s, series, v] = old ? [at("SYMBOL"), at("SERIES"), at("TOTTRDVAL")] : [at("TckrSymb"), at("SctySrs"), at("TtlTrfVal")];
+      const [s, series, v, close] = old ? [at("SYMBOL"), at("SERIES"), at("TOTTRDVAL"), at("CLOSE")] : [at("TckrSymb"), at("SctySrs"), at("TtlTrfVal"), at("ClsPric")];
+      price.set(i, new Map(rows.filter((c) => c[series] === "EQ").map((c) => [c[s], Number(c[close])])));
       value.set(i, new Map(rows.filter((c) => c[series] === "EQ").map((c) => [c[s], Number(c[v])])));
       return;
     } catch {}
@@ -140,11 +142,13 @@ const ma = (a, i, n) => mean(a.slice(i - n + 1, i + 1));
 const up = (i) => I[i] > ma(I, i, 200);
 const vol = (p, i, n = 250) => { const r = []; for (let j = i - n + 1; j <= i; j++) if (p[j] && p[j - 1]) r.push(p[j] / p[j - 1] - 1); return sd(r); };
 const mom = (p, i, n) => p[i - 21] / p[i - n] - 1;
-const stock = ({ top, score, filter = false, every = 1 }) => (i, w) => {
+// Actual share prices under today's symbols, to check that one share fits a small position.
+const paid = new Map([...price].map(([i, m]) => [i, new Map([...m].map(([s, v]) => [current(s), v]))]));
+const stock = ({ top, score, filter = false, every = 1, offset = 0, maxPrice = 0 }) => (i, w) => {
   if (filter && !up(i)) return new Map();
   const k = monthEnds.indexOf(i);
-  if (every > 1 && w.size && k % every) return null;
-  const ok = (universe.get(i) ?? universe.get(monthEnds.findLast((m) => m < i)) ?? []).filter((s) => { const p = P.get(s); return p?.[i] && p[i - 252] && p[i - 126] && p[i - 21]; });
+  if (every > 1 && w.size && k % every !== offset) return null;
+  const ok = (universe.get(i) ?? universe.get(monthEnds.findLast((m) => m < i)) ?? []).filter((s) => { const p = P.get(s); return p?.[i] && p[i - 252] && p[i - 126] && p[i - 21] && (!maxPrice || (paid.get(i)?.get(s) ?? Infinity) <= maxPrice); });
   const ranked = [...new Set(ok)].map((s) => [s, score(P.get(s), i)]).sort((a, b) => b[1] - a[1]).map(([s]) => s);
   // Keep a holding while it stays in the top 2x, to cut needless trading.
   const keep = [...w.keys()].filter((s) => ranked.indexOf(s) >= 0 && ranked.indexOf(s) < top * 2).slice(0, top);
@@ -191,3 +195,23 @@ for (const capital of [20000, 100000]) {
     console.log(`  PICK ${family}: ${pick.name}; TEST lead over Nifty ${pct(mean(x) * 12)}/yr, t=${(mean(x) / (sd(x) / Math.sqrt(x.length))).toFixed(2)}; by year vs Nifty: ${[...yearly(pick.rets)].map(([y, v]) => `${y.slice(2)}:${((v - yearly(hold.rets).get(y)) * 100).toFixed(0)}`).join(" ")}`);
   }
 }
+
+// Checks on the momentum family, added AFTER seeing the results above: they test how fragile it is, and
+// do not make it a clean pick.
+console.log("\n=== Follow-up checks, Rs 20000 | TRAIN | TEST | turnover | TEST lead over Nifty, t");
+const steady = (o) => stock({ top: 10, score: ra(252), every: 3, ...o });
+const checks = {
+  "whole universe equally, quarterly": [stock({ top: 200, score: (p, i) => mom(p, i, 252), every: 3 }), 1e9, 0.001],
+  "steady momentum quarterly, month 1": [steady({}), 20000, 0.001],
+  "  same, month 2": [steady({ offset: 1 }), 20000, 0.001],
+  "  same, month 3": [steady({ offset: 2 }), 20000, 0.001],
+  "  only shares up to Rs 2000": [steady({ maxPrice: 2000 }), 20000, 0.001],
+  "  triple slippage": [steady({}), 20000, 0.003],
+  "  worst 10 instead of best": [steady({ score: (p, i) => -ra(252)(p, i) }), 20000, 0.001],
+};
+for (const [name, [f, cap, slip]] of Object.entries(checks)) {
+  const r = simulate(f, cap, slip), h = monthly(hold.rets, TEST), x = [...monthly(r.rets, TEST)].map(([k, v]) => v - h.get(k));
+  console.log(name.padEnd(46), "|", show(stats(r.rets, TRAIN)), "|", show(stats(r.rets, TEST)), "|", r.turnover.toFixed(1), "|", `${pct(mean(x) * 12)}/yr t=${(mean(x) / (sd(x) / Math.sqrt(x.length))).toFixed(2)}`);
+}
+const m1 = simulate(steady({}), 20000, 0.001);
+console.log(`steady quarterly by year vs Nifty: ${[...yearly(m1.rets)].map(([y, v]) => `${y.slice(2)}:${((v - yearly(hold.rets).get(y)) * 100).toFixed(0)}`).join(" ")}`);

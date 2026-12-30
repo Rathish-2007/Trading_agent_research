@@ -1,0 +1,37 @@
+# Backtests the installed strategies and a few slow ones on free Yahoo data. Simulated only: places no
+# orders and does not touch the paper account (it only reads a copy of its saved state).
+name: Strategy research
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/strategy-research]
+    paths: ["research/**", ".github/workflows/strategy-research.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Install the private strategy
+        env:
+          STRATEGY_KEY: ${{ secrets.STRATEGY_KEY }}
+        run: |
+          mkdir -p src/trader/strategies
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in deploy/sweep-cisd.ts.enc -out src/trader/strategies/sweep-cisd.ts -pass env:STRATEGY_KEY
+      - run: npm run build
+      - uses: actions/cache/restore@v4
+        with:
+          path: paper-state
+          key: paper-state-research
+          restore-keys: paper-state-
+      - run: node research/run.mjs

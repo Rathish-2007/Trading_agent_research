@@ -3,9 +3,24 @@
   "startCash": 20000,
   "cash": 20000,
   "holdings": [],
-  "pending": null,
-  "lastDate": "2026-12-30",
-  "lastReview": null,
+  "pending": {
+    "decided": "2026-12-31",
+    "sell": [],
+    "buy": [
+      "CUPID",
+      "TFCILTD",
+      "SONACOMS",
+      "SYRMA",
+      "WELSPUNLIV",
+      "PARAS",
+      "MAHABANK",
+      "GREAVESCOT",
+      "AUROPHARMA",
+      "LENSKART"
+    ]
+  },
+  "lastDate": "2026-12-31",
+  "lastReview": "2026-12-31",
   "benchmark": null,
   "trades": [],
   "history": []

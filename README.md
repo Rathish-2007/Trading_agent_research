@@ -1,6 +1,6 @@
 # Momentum paper account
 
-Simulated money only. Up to date as of 2026-12-30; last review none yet.
+Simulated money only. Up to date as of 2026-12-31; last review 2026-12-31.
 
 - No stocks yet. ₹20000 in paper cash; waiting for the first review.
 

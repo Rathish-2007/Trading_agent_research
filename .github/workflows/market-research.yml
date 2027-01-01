@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cmd: ["patterns.py", "learn.py trees", "learn.py ridge", "learn.py shuffled", "learn.py momentum"]
+        cmd: ["learn.py trees", "learn.py ridge", "learn.py momentum"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache/restore@v4

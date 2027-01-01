@@ -53,11 +53,12 @@ def main(kind):
     top = {e: set(np.argsort(-val[e])[:200]) for e in ends}
     ic = [np.corrcoef(pd.Series(score[e]).rank(), pd.Series(Of[e + 22, data[e][0]] / Of[e + 1, data[e][0]]).rank().fillna(0))[0, 1] for e in ends if e + 22 < n]
     print(f"rank correlation with next month: {np.mean(ic):.3f} (t {np.mean(ic)/np.std(ic)*np.sqrt(len(ic)):.1f}, {len(ic)} months)")
+    slip = {"rest": .003}; shift = [0]
     def simulate(width, hold, every, capital, pool):
         w = {}; eq = 1.0; curve = np.full(n, np.nan); turn = 0
         for k, e in enumerate(ends):
             stop = ends[k + 1] + 1 if k + 1 < len(ends) else end
-            if k % every == 0 or not w:
+            if k % every == shift[0] % every or not w:
                 j = data[e][0]; s = score[e]; keepable = [(x, v) for x, v in zip(j, s) if pool is None or x in top[e]]; keepable.sort(key=lambda t: -t[1]); rank = {x: r for r, (x, _) in enumerate(keepable)}
                 keep = [x for x in w if rank.get(x, 1e9) < hold][:width]
                 can = lambda x: T["traded"][e + 1, x] and not (T["high"][e + 1, x] == T["low"][e + 1, x]) and T["raw"][e, x] <= 2000
@@ -66,7 +67,7 @@ def main(kind):
                 cost = 0
                 for x in set(w) | set(nw):
                     d = nw.get(x, 0) - w.get(x, 0)
-                    if d: cost += abs(d) * (.0011 + (.001 if x in top[e] else .003)); turn += abs(d); cost += 15.93 / capital if d < 0 else 0
+                    if d: cost += abs(d) * (.0011 + (.001 if x in top[e] else slip["rest"])); turn += abs(d); cost += 15.93 / capital if d < 0 else 0
                 eq *= 1 - cost; w = nw
             a = e + 1; xs = list(w); wt = np.array([w[x] for x in xs]); g = np.nan_to_num(df(C[a:stop + 1, xs]).ffill().to_numpy() / Of[a, xs], nan=1.0); cash = 1 - wt.sum()
             path = g @ wt + cash; curve[a:stop] = eq * path[:stop - a]
@@ -89,6 +90,12 @@ def main(kind):
             for k, e in enumerate(ends[:-1]):
                 j = np.array([x for x in data[e][0] if pool is None or x in top[e]]); r = Of[ends[k + 1] + 1, j] / Of[e + 1, j]; m.append((dates[ends[k + 1]], np.nanmean(r)))
             line(name, pd.Series(dict(m)).cumprod())
+    if kind != "shuffled":
+        # How fragile is it? Dearer trading in small stocks, and a different month in each quarter.
+        for rest in (.01, .02): slip["rest"] = rest; cs, tn = simulate(10, 30, 3, 20000, None); line(f"  whole market, every 3m, slippage {rest:.0%}", cs, tn)
+        slip["rest"] = .003
+        for m in (1, 2): shift[0] = m; cs, tn = simulate(10, 30, 3, 20000, None); line(f"  whole market, every 3m, month {m + 1}", cs, tn)
+        shift[0] = 0
     if used is not None: print("leans most on:", ", ".join(f"{k} {v:.0%}" for k, v in (used / used.sum()).sort_values(ascending=False).head(10).items()))
     if kind == "trees":
         e = ends[-1]; print(f"latest month end {dates[e]:%Y-%m-%d}, top 10 by the model:", " ".join(syms[data[e][0][np.argsort(-score[e])[:10]]]))

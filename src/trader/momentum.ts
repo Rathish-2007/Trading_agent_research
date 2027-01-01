@@ -42,6 +42,8 @@ export type Account = {
   /** The last trading day fully processed. */
   lastDate: string;
   lastReview: string | null;
+  /** Make the first review at once instead of waiting for a quarter end. */
+  startNow?: true;
   /** The same starting money in NIFTYBEES, from the first purchase on. */
   benchmark: { units: number; since: string } | null;
   trades: Trade[];
@@ -55,11 +57,19 @@ export type Market = {
   prices(symbols: readonly string[]): Promise<Map<string, Series>>;
   /** The most traded stocks as of a trading day, or null when NSE has not published that day's file yet. */
   universe(date: string): Promise<string[] | null>;
+  /** A ready-made ranking, best first, used instead of scoring the universe; null when not made yet. */
+  ranking?(date: string): Promise<string[] | null>;
   /** The trading day after `date` (from the holiday list, so it works for the future). */
   next(date: string): string;
 };
 
-export type Options = { slots: number; slippage: number; rates: ChargeRates };
+export type Options = {
+  slots: number;
+  slippage: number;
+  rates: ChargeRates;
+  /** A holding stays while it ranks this high (twice the slots when unset). */
+  keepWithin?: number;
+};
 export type Event = { date: string; text: string };
 
 const BENCHMARK = "NIFTYBEES";
@@ -177,12 +187,9 @@ export async function advance(account: Account, market: Market, options: Options
   }
   // A review that was waiting for NSE's file, with no newer trading day yet.
   const last = days.at(-1);
-  if (
-    last &&
-    last === account.lastDate &&
-    quarterEnds(last, market.next(last)) &&
-    account.lastReview !== last
-  )
+  const due = (d: string) =>
+    (quarterEnds(d, market.next(d)) && account.lastReview !== d) || (account.startNow && !account.lastReview);
+  if (last && last === account.lastDate && due(last))
     await review(account, market, options, days.length - 1, events);
   return events;
 }
@@ -200,24 +207,18 @@ async function review(
   events: Event[],
 ): Promise<boolean> {
   const day = market.calendar[i] as string;
-  const names = await market.universe(day);
-  if (!names) return false;
   const days = market.calendar.slice(0, i + 1);
   const held = account.holdings.map((h) => h.symbol);
-  const prices = await market.prices([...new Set([...names, ...held])]);
-  const ranked = names
-    .flatMap((symbol) => {
-      const s = prices.get(symbol);
-      const points = s && score(s, days);
-      return typeof points === "number" ? [{ symbol, points }] : [];
-    })
-    .sort((a, b) => b.points - a.points)
-    .map((r) => r.symbol);
+  const ranking = market.ranking
+    ? await ready(market, await market.ranking(day), held, days)
+    : await rank(market, await market.universe(day), held, days);
+  if (!ranking) return false;
+  const { ranked, prices } = ranking;
   if (ranked.length < options.slots * 5)
-    throw new Error(`only ${ranked.length} of ${names.length} stocks have a year of prices; not reviewing`);
+    throw new Error(`only ${ranked.length} stocks could be ranked; not reviewing`);
   const keep = held.filter((s) => {
     const rank = ranked.indexOf(s);
-    return rank >= 0 && rank < options.slots * 2;
+    return rank >= 0 && rank < (options.keepWithin ?? options.slots * 2);
   });
   const slot = worth(account, prices, days) / options.slots;
   const affordable = (symbol: string) => {
@@ -233,14 +234,49 @@ async function review(
   events.push({
     date: day,
     text: [
-      `Quarterly review of ${ranked.length} stocks.`,
-      `Keep: ${keep.join(", ") || "none"}`,
-      `Sell: ${sell.join(", ") || "none"}`,
+      held.length ? "Quarterly review." : "First picks.",
+      ...(held.length ? [`Keep: ${keep.join(", ") || "none"}`, `Sell: ${sell.join(", ") || "none"}`] : []),
       `Buy: ${buy.join(", ") || "none"}`,
       ...(account.pending ? ["Trades fill at the next market open."] : []),
     ].join("\n"),
   });
   return true;
+}
+
+type Ranking = { ranked: string[]; prices: Map<string, Series> } | null;
+
+/** Score the universe by steady momentum, best first. */
+async function rank(
+  market: Market,
+  names: string[] | null,
+  held: string[],
+  days: readonly string[],
+): Promise<Ranking> {
+  if (!names) return null;
+  const prices = await market.prices([...new Set([...names, ...held])]);
+  const ranked = names
+    .flatMap((symbol) => {
+      const s = prices.get(symbol);
+      const points = s && score(s, days);
+      return typeof points === "number" ? [{ symbol, points }] : [];
+    })
+    .sort((a, b) => b.points - a.points)
+    .map((r) => r.symbol);
+  return { ranked, prices };
+}
+
+/** Use a ready-made ranking, leaving out stocks without a recent price to trade on. */
+async function ready(
+  market: Market,
+  names: string[] | null,
+  held: string[],
+  days: readonly string[],
+): Promise<Ranking> {
+  if (!names) return null;
+  const prices = await market.prices([...new Set([...names, ...held])]);
+  const recent = days.slice(-5);
+  const ranked = names.filter((n) => recent.some((d) => prices.get(n)?.bars.has(d)));
+  return { ranked, prices };
 }
 
 /** Apply splits, bonuses and dividends that took effect after `since`, up to and including `day`. */
@@ -402,9 +438,9 @@ export function summary(account: Account): string {
 }
 
 /** The full account as Markdown. */
-export function accountReport(account: Account): string {
+export function accountReport(account: Account, name = "Momentum paper account"): string {
   const lines = [
-    "# Momentum paper account",
+    `# ${name}`,
     "",
     `Simulated money only. Up to date as of ${account.lastDate}; last review ${account.lastReview ?? "none yet"}.`,
     "",

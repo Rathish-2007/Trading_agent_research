@@ -1,4 +1,4 @@
-# Keeps the momentum paper account up to date after each market day. Simulated money only: it has no
+# Keeps the momentum-style paper accounts up to date after each market day. Simulated money only: it has no
 # broker keys and places no orders.
 #
 # GitHub often starts scheduled runs late or skips them, so it is asked several times each evening. A run
@@ -26,7 +26,7 @@ permissions:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -44,6 +44,27 @@ jobs:
             git worktree add --orphan -b paper-momentum ../account
           fi
       - name: Update the paper account
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        id: first
+        run: |
+          set -o pipefail
+          node dist/trader/momentum-main.js run ../account | tee run.log
+          grep '^rank=' run.log | sort | tail -1 >> "$GITHUB_OUTPUT" || true
+      # Only on review days: rank every NSE stock, which takes a few minutes, then finish the review.
+      - name: Rank the whole market
+        if: steps.first.outputs.rank != ''
+        env:
+          DAY: ${{ steps.first.outputs.rank }}
+        run: |
+          pip install -q pandas pyarrow requests lightgbm
+          for span in "2010-01-01 2012-12-31" "2013-01-01 2015-12-31" "2016-01-01 2018-12-31" "2019-01-01 2021-12-31" "2022-01-01 2024-12-31" "2025-01-01 $DAY"; do
+            python research/market/panel.py $span
+          done
+          python research/market/rank.py "$DAY" "../account/rankings/$DAY.json"
+      - name: Finish the review
+        if: steps.first.outputs.rank != ''
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

@@ -119,6 +119,24 @@ describe("momentum paper account", () => {
     expect(account.holdings.map((h) => h.symbol)).toEqual(["S10", "S9"]);
   });
 
+  test("a ready-made ranking starts at once, waits until it exists, and keeps holdings within its limit", async () => {
+    const options = { ...OPTIONS, keepWithin: 3 };
+    const account: Account = { ...newAccount(20_000, "2027-01-01"), startNow: true };
+    const names = ["S3", "GONE", "S7", ...Array.from({ length: 9 }, (_, k) => `S${k}`)];
+    const ranked = (to: string, list: string[] | null) => ({ ...market(to).m, ranking: async () => list });
+    await advance(account, ranked("2027-01-01", null), options);
+    expect(account.lastReview).toBeNull();
+    await advance(account, ranked("2027-01-01", names), options);
+    expect(account.pending?.buy).toEqual(["S3", "S7"]); // GONE has no prices
+    await advance(account, ranked("2027-01-04", names), options);
+    expect(account.holdings.map((h) => h.symbol)).toEqual(["S3", "S7"]);
+    // The next review is the quarter end; S7 is third, so it stays, and S3 has dropped out.
+    const later = ["S1", "S2", "S7", "S4", "S5", "S6", "S8", "S9", "S0", "S10", "S3"];
+    await advance(account, ranked("2027-04-01", later), options);
+    expect(account.lastReview).toBe("2027-03-31");
+    expect(account.holdings.map((h) => h.symbol)).toEqual(["S7", "S1"]);
+  });
+
   test("score needs a year of prices", () => {
     const calendar = days("2025-06-01", "2026-12-31");
     expect(score(climb(calendar, 0.001), calendar)).toBeGreaterThan(0);

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Runs the momentum paper account (see momentum.ts). Simulated money only.
+ * Runs the paper race: three momentum-style accounts, each with its own ₹20,000 (see momentum.ts). Simulated money only.
  *
- *   node dist/trader/momentum-main.js run <dir>        bring the account in <dir> up to date
+ *   node dist/trader/momentum-main.js run <dir>        bring the accounts in <dir> up to date
  *   node dist/trader/momentum-main.js replay <date>    trade from <date> to today and print the result
  *
  * Safe to run many times a day: a day that is already done is not repeated.
@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { addDays, istDate, istWeekday } from "./clock.js";
 import { DEFAULTS } from "./config.js";
-import { type Account, accountReport, advance, newAccount, type Options, summary } from "./momentum.js";
+import { type Account, accountReport, advance, type Market, newAccount, type Options } from "./momentum.js";
 import { FreeMarket } from "./momentum-data.js";
 import { TelegramBot } from "./telegram.js";
 
@@ -33,27 +33,85 @@ const HOLIDAYS = [
   "2027-10-29",
 ];
 
-async function update(dir: string): Promise<void> {
-  mkdirSync(dir, { recursive: true });
-  const file = join(dir, "account.json");
-  const market = await FreeMarket.open(addDays(istDate(Date.now()), -500), HOLIDAYS);
-  const last = market.calendar.at(-1) as string;
-  const isNew = !existsSync(file);
-  const account = isNew ? newAccount(CAPITAL, last) : (JSON.parse(readFileSync(file, "utf8")) as Account);
-  const from = account.lastDate;
-  const events = await advance(account, market, OPTIONS);
-  // Save before sending, so a failed message can never make a trade happen twice.
-  writeFileSync(file, `${JSON.stringify(account, null, 2)}\n`);
-  writeFileSync(join(dir, "README.md"), accountReport(account));
+type Racer = { dir: string; name: string; options: Options; ranking?: "model" | "momentum" };
+/** Smaller stocks trade at wider spreads, so the whole-market accounts pay more slippage. */
+const WIDE: Options = { ...OPTIONS, slippage: 0.003, keepWithin: 30 };
+const RACERS: Racer[] = [
+  { dir: "", name: "Momentum, 200 most traded", options: OPTIONS },
+  { dir: "model", name: "Learning model, whole market", options: WIDE, ranking: "model" },
+  { dir: "market", name: "Momentum, whole market", options: WIDE, ranking: "momentum" },
+];
 
-  const parts = events.map((e) => `${e.date}\n${e.text}`);
-  const weekEnds = istWeekday(Date.parse(market.next(last))) <= istWeekday(Date.parse(last));
-  if (isNew) parts.unshift(`Paper account opened with ₹${CAPITAL}. Simulated money only.`);
-  else if (parts.length || (weekEnds && account.lastDate > from)) parts.push(summary(account));
-  const text = parts.length ? `📈 Momentum (PAPER)\n\n${parts.join("\n\n")}` : "";
-  console.log(text || `Nothing new; up to date as of ${account.lastDate}.`);
+/** Bring every account up to date. Prints `rank=<date>` lines for rankings that rank.py still has to make. */
+async function update(root: string): Promise<void> {
+  const rankings = join(root, "rankings");
+  mkdirSync(rankings, { recursive: true });
+  const data = await FreeMarket.open(addDays(istDate(Date.now()), -500), HOLIDAYS);
+  const last = data.calendar.at(-1) as string;
+  const weekEnds = istWeekday(Date.parse(data.next(last))) <= istWeekday(Date.parse(last));
+  const messages: string[] = [];
+  const race: { racer: Racer; account: Account }[] = [];
+  const wanted = new Set<string>();
+  let advanced = false;
+  for (const racer of RACERS) {
+    const dir = join(root, racer.dir);
+    const file = join(dir, "account.json");
+    mkdirSync(dir, { recursive: true });
+    const isNew = !existsSync(file);
+    const account = isNew ? newAccount(CAPITAL, last) : (JSON.parse(readFileSync(file, "utf8")) as Account);
+    if (isNew && racer.ranking) account.startNow = true;
+    const saved = structuredClone(account);
+    const { ranking } = racer;
+    const market: Market = ranking
+      ? {
+          calendar: data.calendar,
+          next: (d) => data.next(d),
+          prices: (s) => data.prices(s),
+          universe: (d) => data.universe(d),
+          ranking: async (date) => {
+            const path = join(rankings, `${date}.json`);
+            if (existsSync(path)) return JSON.parse(readFileSync(path, "utf8"))[ranking] as string[];
+            wanted.add(date);
+            return null;
+          },
+        }
+      : data;
+    try {
+      const events = await advance(account, market, racer.options);
+      if (isNew) messages.push(`${racer.name}\nOpened with ₹${CAPITAL} of paper money.`);
+      if (account.lastDate > saved.lastDate) advanced = true;
+      for (const e of events) messages.push(`${racer.name}, ${e.date}\n${e.text}`);
+      // Saved before anything is sent, so a failed message can never make a trade happen twice.
+      writeFileSync(file, `${JSON.stringify(account, null, 2)}\n`);
+      race.push({ racer, account });
+    } catch (error) {
+      // One account's trouble must not stop the others; the failed run is flagged at the end.
+      console.error(`${racer.name}: ${(error as Error).message}`);
+      process.exitCode = 1;
+      race.push({ racer, account: saved });
+    }
+  }
+  const table = race.map(({ racer, account }) => standing(racer.name, account));
+  for (const { racer, account } of race) {
+    const intro = racer.dir
+      ? ""
+      : `# The paper race\n\n${table.map((l) => `- ${l}`).join("\n")}\n\nDetails: [learning model](model/README.md), [momentum, whole market](market/README.md).\n\n`;
+    writeFileSync(join(root, racer.dir, "README.md"), intro + accountReport(account, racer.name));
+  }
+  if (messages.length || (weekEnds && advanced)) messages.push(`The race so far\n${table.join("\n")}`);
+  const text = messages.length ? `📈 PAPER ACCOUNTS (simulated money)\n\n${messages.join("\n\n")}` : "";
+  console.log(text || `Nothing new; up to date as of ${last}.`);
+  for (const date of wanted) console.log(`rank=${date}`);
   const { TELEGRAM_BOT_TOKEN: token, TELEGRAM_CHAT_ID: chat } = process.env;
   if (text && token && chat) await new TelegramBot(token, chat).send(text);
+}
+
+function standing(name: string, account: Account): string {
+  const h = account.history.at(-1);
+  if (!h) return `${name}: not invested yet`;
+  const gain = (v: number) =>
+    `${v >= account.startCash ? "+" : ""}${((v / account.startCash - 1) * 100).toFixed(1)}%`;
+  return `${name}: ₹${Math.round(h.value)} (${gain(h.value)}; Nifty ETF ${gain(h.benchmark)}) since ${account.benchmark?.since}`;
 }
 
 async function replay(from: string): Promise<void> {

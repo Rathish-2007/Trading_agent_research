@@ -23,3 +23,26 @@ jobs:
           key: nse-panel-v1-${{ matrix.span }}
       - if: steps.saved.outputs.cache-hit != 'true'
         run: pip install -q pandas pyarrow requests && python research/market/panel.py ${{ matrix.span }}
+  study:
+    needs: panel
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        cmd: ["patterns.py", "learn.py trees", "learn.py ridge", "learn.py shuffled", "learn.py momentum"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with: { path: panel, key: "nse-panel-v1-2010-01-01 2012-12-31", fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: panel, key: "nse-panel-v1-2013-01-01 2015-12-31", fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: panel, key: "nse-panel-v1-2016-01-01 2018-12-31", fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: panel, key: "nse-panel-v1-2019-01-01 2021-12-31", fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: panel, key: "nse-panel-v1-2022-01-01 2024-07-07", fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: panel, key: "nse-panel-v1-2024-07-08 2026-12-31", fail-on-cache-miss: true }
+      - run: pip install -q pandas pyarrow requests lightgbm && python research/market/${{ matrix.cmd }}

@@ -1,4 +1,12 @@
-# Momentum paper account
+# The paper race
+
+- Momentum, 200 most traded: ₹20333 (+1.7%; Nifty ETF +0.2%) since 2027-01-01
+- Learning model, whole market: not invested yet
+- Momentum, whole market: not invested yet
+
+Details: [learning model](model/README.md), [momentum, whole market](market/README.md).
+
+# Momentum, 200 most traded
 
 Simulated money only. Up to date as of 2027-01-01; last review 2026-12-31.
 

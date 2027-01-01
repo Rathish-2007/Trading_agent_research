@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "startCash": 20000,
+  "cash": 20000,
+  "holdings": [],
+  "pending": {
+    "decided": "2027-01-01",
+    "sell": [],
+    "buy": [
+      "SANGAMIND",
+      "BELRISE",
+      "AKUMS",
+      "MODIS",
+      "MINDACORP",
+      "BLSE",
+      "STEELCAS",
+      "ACMESOLAR",
+      "ASTERDM",
+      "VIJAYA"
+    ]
+  },
+  "lastDate": "2027-01-01",
+  "lastReview": "2027-01-01",
+  "benchmark": null,
+  "trades": [],
+  "history": [],
+  "startNow": true
+}

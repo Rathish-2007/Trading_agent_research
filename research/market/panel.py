@@ -47,9 +47,17 @@ if __name__ == "__main__":
         for d, f, absent in ex.map(day, days):
             if f is not None: got.append(f)
             elif absent: missing += 1
-            else: failed.append(str(d))
+            else: failed.append(d)
+    # NSE turns away busy clients, so ask again slowly. An incomplete history would quietly give different picks.
+    for d in failed[:]:
+        time.sleep(1); _, f, absent = day(d)
+        if f is not None: got.append(f)
+        elif absent: missing += 1
+        else: continue
+        failed.remove(d)
+    if failed: sys.exit(f"NSE did not send {len(failed)} days, e.g. {failed[0]}; not using an incomplete history")
     p = pd.concat(got, ignore_index=True)
     os.makedirs(OUT, exist_ok=True)
     for c in ["open", "high", "low", "close", "prev", "value", "qty"]: p[c] = pd.to_numeric(p[c], errors="coerce").astype("float64")
     p.to_parquet(f"{OUT}/{first}.parquet")
-    print(f"=== {first}..{last}: {len(got)} days, {missing} closed, failed {failed[:5]} ({len(failed)}); {p.sym.nunique()} symbols, {len(p)} rows, {time.time()-t:.0f}s")
+    print(f"=== {first}..{last}: {len(got)} days, {missing} closed; {p.sym.nunique()} symbols, {len(p)} rows, {time.time()-t:.0f}s")

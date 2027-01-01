@@ -38,7 +38,7 @@ def main(kind):
     t0 = time.time(); print(f"=== LEARN {kind}"); dates, syms, T = load(renames()); C, O, val, ok = prepare(T)
     with np.errstate(all="ignore"): F = features(T, C, O, val)
     n = len(dates); ym = dates.year * 12 + dates.month; ends = [i for i in range(n - 1) if ym[i] != ym[i + 1]]
-    weeks = sorted(set(range(260, n - 23, 5)) | {e for e in ends if e >= 260})
+    weeks = sorted(set(range(260, n - 23, 5)) | {e for e in ends if 260 <= e < n - 22})
     Of = df(O).ffill(limit=60).to_numpy()
     rows = lambda i: measures(F, ok, i)
     data = {i: rows(i) for i in weeks + [e for e in ends if e >= n - 23]}
